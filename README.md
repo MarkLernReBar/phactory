@@ -9,6 +9,8 @@
 [![Runtime](https://img.shields.io/badge/runtime-Pydantic%20v2%20%2B%20Git%20%2B%20SQLite-0f766e)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
+![phactory terminal walkthrough](assets/demo.gif)
+
 ## Why standard approaches break
 
 | Governance gap | CODEOWNERS and static PR templates | What Phactory enforces mechanically |
