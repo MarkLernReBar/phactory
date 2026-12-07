@@ -1,11 +1,11 @@
 # Phactory
 
-**Git-native governance and ownership policy compiler for AI coding agents.**
-`CODEOWNERS` tells GitHub who to ping on a pull request, not what cross-module contract they must verify or whether the delivered artifact worked. Phactory infers repository areas, calibrates maintainer ownership and compatibility rules, simulates impact across Git history into HTML, exports SHA-256 scoped review packets, separates merge obligations from post-merge delivery proofs, and verifies `Phactory-Review: <rule> <fingerprint>` approvals in GitHub Checks using Python 3.11+, Pydantic v2, Git, and SQLite.
+**Git-native governance, ownership policy compiler, and merge-queue verifier for AI coding agents.**
+`CODEOWNERS` tells GitHub who to ping on a pull request, not what cross-module contract they must verify, whether parallel pull requests contradict each other, or whether a green CI check still applies after `main` advances. Phactory infers repository areas, calibrates maintainer ownership and compatibility rules, simulates impact across Git history into HTML, exports SHA-256 scoped review packets, verifies exact-head CI reuse and two-phase merge-queue journals, detects cross-PR behavioral-claim conflicts, separates merge obligations from post-merge delivery proofs, and checks `Phactory-Review: <rule> <fingerprint>` approvals in GitHub Checks using Python 3.11+, Pydantic v2, Git, and SQLite.
 
 [![CI](https://github.com/MarkLernReBar/phactory/actions/workflows/ci.yml/badge.svg)](https://github.com/MarkLernReBar/phactory/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-229%20passed-2ea44f)](tests)
+[![Tests](https://img.shields.io/badge/tests-242%20passed-2ea44f)](tests)
 [![Runtime](https://img.shields.io/badge/runtime-Pydantic%20v2%20%2B%20Git%20%2B%20SQLite-0f766e)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
@@ -18,6 +18,8 @@
 | Merge-vs-delivery conflation | Green CI checks mark a pull request done even when package installation or staging verification has not run. | `phactory.core.decide()` computes `merge_status` and `delivery_status` separately. A `destination` rule can stay pending or require a named `verifier` role after merge passes. |
 | Blind policy rollouts | Maintainers turn on new review rules without knowing which commits they block, who gets paged, or which paths lack owners. | `phactory simulate` replays a proposed policy across first-parent Git history into a local HTML report showing trigger volume, reviewer load, silent rules, and unowned paths. |
 | Stale review reuse after material edits | Pushing new commits either drops every approval indiscriminately or keeps stale sign-offs after material changes. | Phactory carries prior observations forward across unrelated commits and reopens only the obligations whose matched files, `evidence_paths`, question, or reviewer changed. |
+| Unsafe CI reuse and merge-queue races | Reusing a green PR check after `main` moves lets policy edits or spoofed checks slip into the merge queue, and worker crashes leave partial updates behind. | `verify_exact_head_reuse()` binds check provenance to `(app_id, workflow_id, head_sha, policy_closure_digest)` plus `input_closure_digest`. `IntentJournal` records `INTENT_PREPARE`, `TRANSITION_PREPARE`, and `TRANSITION_COMPLETION` entries for crash-safe reconciliation. |
+| Contradictory parallel pull requests | Two open PRs merge cleanly in Git while asserting opposite behavioral invariants on overlapping paths. | `load_behavioral_claims()` and `detect_claim_conflicts()` parse `behavioral_claims.yaml` path-scoped invariants and block contradictory or uncoordinated parallel PRs (`phactory claims-check`). |
 
 ## Verify in 60 seconds
 
@@ -29,7 +31,24 @@ python3 -m venv .venv
 python -m pip install -e .
 ```
 
-Validate the bundled library policy, run read-only discovery and change explanation against a disposable Git repository, and execute the full offline test suite:
+Run the self-contained offline demo in under a second (zero external calls), or run the full test suite:
+
+```sh
+python3 examples/demo.py
+pytest -q
+```
+
+Captured output from `python3 examples/demo.py`:
+
+```text
+1. Surface inference: 3 surfaces inferred (auth, billing, docs)
+2. Review packet sealed: rule=auth-session-review fingerprint=11e7fbec4295 packet_sha256=b0149a99e0e0
+3. Exact-head CI reuse & journal: docs_advance=exact_head_and_closure_match, spoofed=spoofed_app_id, policy_edit=policy_closure_changed, crash_resume=PUSH_PREPARED_HEAD
+4. Cross-PR behavioral claims: blocked claim_value_conflict (PR #101 claims auth.session_cookie_samesite='lax' while PR #102 claims auth.session_cookie_samesite='strict')
+PASS: all 4 offline Phactory guarantees verified in 766ms.
+```
+
+You can also validate the bundled library policy and run read-only discovery and change explanation against a disposable Git repository:
 
 ```sh
 phactory validate examples/library/policy.json
@@ -76,12 +95,8 @@ Merge: pending    Delivery: pending
   [pending] install (destination, delivery): Can a clean consumer install the built package and read a previously written record?
     Triggered because src/record.py matches src/**. Needs a destination result from a trusted source. No current result.
 
-$ python -m unittest discover -s tests
-.....................................................................................................................................................................................................................................
-----------------------------------------------------------------------
-Ran 229 tests in 97.025s
-
-OK
+$ pytest -q
+242 passed, 123 subtests passed
 ```
 
 ## Lifecycle architecture
@@ -182,6 +197,20 @@ phactory compare cases.json --current .phactory/policy.json --proposed /tmp/prop
 `replay` exits 0 when observed surfaces, rules, and unowned paths match expectations, 1 on a mismatch, and 2 on invalid inputs. `compare` lists added, removed, reopened, and preserved obligations per case so maintainers can review the blast radius of a policy edit before landing it.
 
 Rules can declare exact supporting files via `evidence_paths` (for example, `"evidence_paths": ["CHANGELOG.rst"]`). Editing an evidence file reopens only the obligations that judge it while keeping unrelated reviews valid.
+
+## Merge-queue authority and cross-PR behavioral claims
+
+`phactory.merge_queue` provides three offline controls with zero dependencies beyond Python 3.11+ and Pydantic v2:
+
+- **Exact-head CI reuse (`verify_exact_head_reuse`, `compute_git_closure_digest`).** Binds check-run provenance strictly to `(app_id, workflow_id, head_sha, policy_closure_digest)` and `input_closure_digest`. A green check carries across a `main` advance only when policy files and transitive inputs stay unchanged; spoofed App or Workflow IDs and stale closures are refused.
+- **Two-phase intent journal (`IntentJournal`).** Persists append-only, integrity-hashed `INTENT_PREPARE`, `INTENT_CANCEL`, `TRANSITION_PREPARE`, and `TRANSITION_COMPLETION` records to JSONL. Deterministic FIFO selection and `reconcile()` recover cleanly from worker crashes before push, during CI wait, or before transition completion.
+- **Cross-PR behavioral-claim conflict detector (`BehavioralClaim`, `load_behavioral_claims`, `detect_claim_conflicts`).** Parses canonical `behavioral_claims.yaml` path-scoped invariants and blocks parallel PRs that declare contradictory values on overlapping paths (`claim_value_conflict`), touch governed paths without declaring the claim (`undeclared_claim_overlap`), or overlap without an exact-head peer disposition (`concurrent_claim_overlap`).
+
+Run the claim check from the CLI:
+
+```sh
+phactory claims-check --registry behavioral_claims.yaml --prs open-prs.json --json
+```
 
 ## GitHub Checks integration
 

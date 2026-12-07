@@ -30,35 +30,62 @@ the generated files through its ordinary review path.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from dataclasses import dataclass, field
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
 import re
 import stat
 import tempfile
 import tomllib
-from typing import Iterator, Literal
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .core import (Policy, Rule, Surface, load_policy, match_path, pattern_specificity, policy_digest,
-                   validate_path, validate_pattern)
-from .dependencies import MANIFEST_NAME as CARGO_MANIFEST, DeclaredDependency, declared_dependencies
+from .core import (
+    Policy,
+    Rule,
+    Surface,
+    load_policy,
+    match_path,
+    pattern_specificity,
+    policy_digest,
+    validate_path,
+    validate_pattern,
+)
+from .dependencies import MANIFEST_NAME as CARGO_MANIFEST
+from .dependencies import DeclaredDependency, declared_dependencies
+from .github import (
+    REVIEW_NOTICE_NAME,
+    REVIEW_NOTICE_PATH,
+    REVIEW_NOTICE_WORKFLOW,
+    GateError,
+    GitHubConfig,
+    validate_config,
+)
 from .repository import POLICY_PATH, RepositoryError, git, repo_root, repository_id, revision
-from .github import (REVIEW_NOTICE_NAME, REVIEW_NOTICE_PATH, REVIEW_NOTICE_WORKFLOW, GateError, GitHubConfig,
-                     validate_config)
 
-__all__ = ["discover", "configure", "UNASSIGNED", "MANIFEST_PATH", "WORKFLOW_PATH", "RUNTIME_DIR",
-           "SKILLS_DIR", "COORDINATOR_SKILL", "BEGIN_MARKER", "END_MARKER"]
+__all__ = [
+    "BEGIN_MARKER",
+    "COORDINATOR_SKILL",
+    "END_MARKER",
+    "MANIFEST_PATH",
+    "RUNTIME_DIR",
+    "SKILLS_DIR",
+    "UNASSIGNED",
+    "WORKFLOW_PATH",
+    "configure",
+    "discover",
+]
 
 UNASSIGNED = "<unassigned>"
 MANIFEST_PATH = ".phactory/install.json"
 WORKFLOW_PATH = ".github/workflows/phactory.yml"
 RUNTIME_DIR = ".phactory/runtime/phactory"
-RUNTIME_MODULES = ("__init__.py", "core.py", "repository.py", "github.py")
+RUNTIME_MODULES = ("__init__.py", "core.py", "repository.py", "github.py", "merge_queue.py")
 SKILLS_DIR = ".bb/skills"
 COORDINATOR_SKILL = "phactory-coordinator"
 GITHUB_CONFIG_PATH = ".phactory/github.json"
@@ -71,7 +98,7 @@ ACTIONS_APP_ID = 15368
 PACKAGE_DIR = Path(__file__).resolve().parent
 GATE_ASSET = PACKAGE_DIR / "assets" / "github-gate.yml"
 # The gate's one `workflow_run.workflows` line; `phactory activate` renders it from .phactory/github.json.
-_GATE_WORKFLOWS = re.compile(r"^    workflows: (.*)$", re.M)
+_GATE_WORKFLOWS = re.compile(r"^    workflows: (.*)$", re.MULTILINE)
 _GATE_WORKFLOWS_BASELINE = f"    workflows: {json.dumps([REVIEW_NOTICE_NAME])}"
 
 _MAX_BLOB = 512 * 1024
@@ -93,6 +120,16 @@ _EVENTS = {"pull_request", "pull_request_target", "push", "release", "workflow_d
 _EXPRESSION = re.compile(r"\$\{\{")
 _READS_NEEDS = re.compile(r"\$\{\{[^}]*\bneeds\b|\bneeds\.[A-Za-z_]")
 _RUNS_ALWAYS = re.compile(r"\balways\s*\(\s*\)|!\s*cancelled\s*\(\s*\)")
+_PULL_REQUEST_EVENT = re.compile(r"\bpull_request(_target)?\b")
+_RELEASE_EVENT = re.compile(r"\b(release|tags)\b")
+_DOUBLE_STAR_PREFIX = re.compile(r"(^|/)\*\*(?=[^/])")
+_WORKFLOW_FILE = re.compile(r"\.github/workflows/[^/]+\.ya?ml")
+_DELIVERY_WORKFLOW = re.compile(r"deploy|release|publish", re.IGNORECASE)
+_QUOTED_NAME = re.compile(r"'([^']+)'")
+_PROPOSAL_PLACEHOLDER = re.compile(r"<(what|maintainer)[^>]*>")
+_SKILL_MANIFEST_PATH = re.compile(r"\.bb/skills/phactory-[A-Za-z0-9._-]+/SKILL\.md")
+_PINNED_PYDANTIC = re.compile(r"pydantic==([0-9][0-9A-Za-z.]*)")
+_NON_ALNUM = re.compile(r"[^a-z0-9]+")
 _FACTORY_PATHS = [".phactory/**", WORKFLOW_PATH, REVIEW_NOTICE_PATH, ".bb/skills/phactory-*/**"]
 
 # --------------------------------------------------------------------------- #
@@ -202,7 +239,7 @@ def _blob(root: Path, tree: _Tree, path: str) -> str | None:
 
 
 def _slug(text: str, taken: set[str], fallback: str = "area") -> str:
-    base = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60] or fallback
+    base = _NON_ALNUM.sub("-", text.lower()).strip("-")[:60] or fallback
     candidate, n = base, 2
     while candidate in taken:
         candidate, n = f"{base}-{n}", n + 1
@@ -356,7 +393,7 @@ def _manifest_facts(root, tree, path, parsed: dict[str, dict] | None = None) -> 
             return f"Rust crate {package.get('name', '(workspace)')!r}" + (
                 f"; workspace members {members}" if members else "")
         if name == "go.mod":
-            module = next((l.split()[1] for l in text.splitlines() if l.startswith("module ")), "(unknown)")
+            module = next((line.split()[1] for line in text.splitlines() if line.startswith("module ")), "(unknown)")
             return f"Go module {module}"
     except (ValueError, tomllib.TOMLDecodeError, IndexError, AttributeError) as exc:
         return f"{name} could not be parsed: {exc}"
@@ -404,10 +441,7 @@ def _committers(root, tree, globs) -> str:
                 break
             literal.append(segment)
         prefixes.add("/".join(literal))
-    if "" in prefixes:
-        specs = ["."]
-    else:
-        specs = [f":(literal){p}" for p in sorted(prefixes)]
+    specs = ["."] if "" in prefixes else [f":(literal){p}" for p in sorted(prefixes)]
     try:
         names = git(root, "log", "-n", "300", "--format=%aN", "HEAD", "--", *specs).decode("utf-8", "replace")
     except RepositoryError:
@@ -419,15 +453,23 @@ def _committers(root, tree, globs) -> str:
     return ", ".join(f"{n} ({c})" for n, c in top)
 
 
-def _workflow_facts(text: str) -> dict:
+def _workflow_facts(text: str) -> dict[str, Any]:
     """Line-level reading of a GitHub Actions workflow: triggers, PR path filters, jobs and run steps."""
-    facts = {"name": None, "pull_request": False, "release": False, "paths": [], "unsupported_filter": None,
-             "jobs": {}}
+    paths: list[str] = []
+    jobs: dict[str, dict[str, Any]] = {}
+    facts: dict[str, Any] = {
+        "name": None,
+        "pull_request": False,
+        "release": False,
+        "paths": paths,
+        "unsupported_filter": None,
+        "jobs": jobs,
+    }
     top = event = job = child_key = None
     job_indent = child_indent = None
     in_paths = in_run = False
     run_indent = paths_indent = 0
-    on_text = []
+    on_text: list[str] = []
     for number, raw in enumerate(text.splitlines(), 1):
         line = raw.split(" #", 1)[0].rstrip() if not raw.lstrip().startswith("#") else ""
         if not line.strip():
@@ -448,7 +490,7 @@ def _workflow_facts(text: str) -> dict:
             on_text.append(content)
             if in_paths and indent > paths_indent and content.startswith("- "):
                 if event in ("pull_request", "pull_request_target"):
-                    facts["paths"].append(content[2:].strip().strip("'\""))
+                    paths.append(content[2:].strip().strip("'\""))
                 continue
             in_paths = False
             key, _, rest = content.partition(":")
@@ -459,7 +501,7 @@ def _workflow_facts(text: str) -> dict:
                 if key == "paths-ignore":
                     facts["unsupported_filter"] = f"paths-ignore at line {number}"
                 elif rest.startswith("["):
-                    facts["paths"] += [p.strip().strip("'\"") for p in rest.strip("[]").split(",") if p.strip()]
+                    paths.extend(p.strip().strip("'\"") for p in rest.strip("[]").split(",") if p.strip())
                 else:
                     in_paths, paths_indent = True, indent
             continue
@@ -469,46 +511,55 @@ def _workflow_facts(text: str) -> dict:
             job_indent = indent
         if indent == job_indent and content.endswith(":"):
             job = content[:-1].strip().strip("'\"")
-            facts["jobs"][job] = {"line": number, "name": None, "runs": [], "working_directory": None,
-                                  "needs": [], "if": None, "matrix": None, "reads_needs": None}
+            jobs[job] = {
+                "line": number,
+                "name": None,
+                "runs": [],
+                "working_directory": None,
+                "needs": [],
+                "if": None,
+                "matrix": None,
+                "reads_needs": None,
+            }
             child_indent, child_key, in_run = None, None, False
             continue
         if job is None:
             continue
-        if child_key == "steps" and _READS_NEEDS.search(content) and not facts["jobs"][job]["reads_needs"]:
-            facts["jobs"][job]["reads_needs"] = number
+        job_data = jobs[job]
+        if child_key == "steps" and _READS_NEEDS.search(content) and not job_data["reads_needs"]:
+            job_data["reads_needs"] = number
         if in_run and indent > run_indent:
-            facts["jobs"][job]["runs"].append((number, content))
+            job_data["runs"].append((number, content))
             continue
         in_run = False
         if child_indent is None:
             child_indent = indent
-        body = content[2:] if content.startswith("- ") else content
+        body = content.removeprefix("- ")
         key, _, rest = body.partition(":")
         key, rest = key.strip(), rest.strip()
         if indent == child_indent and not content.startswith("- "):
             child_key = key
             if key == "needs":
-                facts["jobs"][job]["needs"] = _yaml_names(rest)
+                job_data["needs"] = _yaml_names(rest)
             elif key == "if":
-                facts["jobs"][job]["if"] = rest
+                job_data["if"] = rest
         elif child_key == "needs" and content.startswith("- "):
-            facts["jobs"][job]["needs"].append(body.strip().strip("'\""))
+            job_data["needs"].append(body.strip().strip("'\""))
             continue
-        elif child_key == "strategy" and key == "matrix" and not facts["jobs"][job]["matrix"]:
-            facts["jobs"][job]["matrix"] = number
+        elif child_key == "strategy" and key == "matrix" and not job_data["matrix"]:
+            job_data["matrix"] = number
         if indent == child_indent and key == "name" and not content.startswith("- "):
-            facts["jobs"][job]["name"] = rest.strip("'\"")
-        elif key == "working-directory" and not facts["jobs"][job]["working_directory"]:
-            facts["jobs"][job]["working_directory"] = rest.strip("'\"")
+            job_data["name"] = rest.strip("'\"")
+        elif key == "working-directory" and not job_data["working_directory"]:
+            job_data["working_directory"] = rest.strip("'\"")
         elif key == "run":
             if rest in ("|", ">", "|-", ">-", "|+", ">+"):
                 in_run, run_indent = True, indent if not content.startswith("- ") else indent + 2
             else:
-                facts["jobs"][job]["runs"].append((number, rest))
+                job_data["runs"].append((number, rest))
     joined = " ".join(on_text)
-    facts["pull_request"] = bool(re.search(r"\bpull_request(_target)?\b", joined))
-    facts["release"] = bool(re.search(r"\b(release|tags)\b", joined))
+    facts["pull_request"] = bool(_PULL_REQUEST_EVENT.search(joined))
+    facts["release"] = bool(_RELEASE_EVENT.search(joined))
     return facts
 
 
@@ -525,7 +576,7 @@ def _yaml_names(value: str) -> list[str]:
 def _filter_glob(value: str) -> str | None:
     if value.startswith("!"):
         return None
-    value = re.sub(r"(^|/)\*\*(?=[^/])", r"\1**/*", value)
+    value = _DOUBLE_STAR_PREFIX.sub(r"\1**/*", value)
     try:
         return validate_pattern(value)
     except ValueError:
@@ -552,7 +603,7 @@ def _aggregates(job: dict) -> bool:
     return bool(job["if"] and _RUNS_ALWAYS.search(job["if"]) and job["reads_needs"])
 
 
-def _ci_rules(root, tree, notes, surfaces, files, taken_rules) -> list[dict]:
+def _ci_rules(root, tree, notes, surfaces, files, taken_rules) -> list[dict[str, Any]]:
     """Merge checks mirrored from pull-request CI.
 
     A rule binds one check run by name, so it is proposed only when the name in the workflow is the name GitHub
@@ -560,17 +611,57 @@ def _ci_rules(root, tree, notes, surfaces, files, taken_rules) -> list[dict]:
     the resolved checks; a job that aggregates other jobs' results (``needs`` plus ``if: always()`` and a step that
     reads ``needs``) is proposed as the concrete check it is.
     """
-    rules = []
+    rules: list[dict[str, Any]] = []
     product = [s for s in surfaces if s["id"] != "phactory"]
+
+    def globs_for(
+        workflow_path: str, workflow_facts: dict[str, Any], job_id: str, ref: str
+    ) -> tuple[list[str], list[str]]:
+        globs = [g for g in (_filter_glob(p) for p in workflow_facts["paths"]) if g]
+        if workflow_facts["unsupported_filter"] or len(globs) != len(workflow_facts["paths"]):
+            notes.unknowns.append(Finding(subject=f"{workflow_path} job {job_id}", evidence=[ref], detail=(
+                "The workflow's pull-request path filter uses negation or paths-ignore; the proposed rule "
+                "triggers on every path. Narrow it if the job does not run on every change.")))
+            globs = []
+        globs = globs or ["**"]
+        touched = _owned(globs, files)
+        owners = {i for f in touched for i in _owners_of(f, surfaces)}
+        responsible = [s["id"] for s in product if s["id"] in owners]
+        if not responsible:
+            notes.unknowns.append(Finding(subject=f"{workflow_path} job {job_id}", evidence=[ref],
+                                          detail="No proposed surface owns the files this job covers."))
+        return globs, responsible
+
+    def propose(
+        workflow_path: str,
+        workflow_title: str,
+        job_id: str,
+        check_name: str,
+        globs: list[str],
+        responsible: list[str],
+        question: str,
+        source: str,
+        ref: str,
+        note: str = "",
+    ) -> None:
+        rule_id = _slug(f"ci-{PurePosixPath(workflow_path).stem}-{job_id}", taken_rules)
+        rules.append({"id": rule_id, "title": f"CI: {workflow_title} / {check_name}", "paths": globs,
+                      "surfaces": responsible, "kind": "check", "stage": "merge",
+                      "question": question, "source": source})
+        notes.ask("rule", f"rule:{rule_id}", evidence=[ref], question=(
+            f"Rule {rule_id} mirrors CI the repository already runs on pull requests.{note} Keep it, and bind "
+            f"its check run in {GITHUB_CONFIG_PATH}, or remove it? Until bound, the gate shows it pending."),
+            proposed={"github_binding": {"rule_id": rule_id, "app_id": ACTIONS_APP_ID, "check_name": check_name}})
+
     for path in tree.files:
-        if not re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", path) or path in {WORKFLOW_PATH, REVIEW_NOTICE_PATH}:
+        if not _WORKFLOW_FILE.fullmatch(path) or path in {WORKFLOW_PATH, REVIEW_NOTICE_PATH}:
             continue
         text = _blob(root, tree, path)
         if text is None:
             continue
         facts = _workflow_facts(text)
         title = facts["name"] or PurePosixPath(path).stem
-        if facts["release"] or re.search(r"deploy|release|publish", title, re.I):
+        if facts["release"] or _DELIVERY_WORKFLOW.search(title):
             ref = notes.cite("ci", path, f"Workflow {title!r} runs on release, tag or deployment triggers.")
             notes.ask("destination", "delivery", evidence=[ref], question=(
                 f"{path} looks like a delivery path. What observation proves a change reached its destination "
@@ -585,32 +676,6 @@ def _ci_rules(root, tree, notes, surfaces, files, taken_rules) -> list[dict]:
                           if n in needs and _aggregates(facts["jobs"][a])
                           and not _unresolved_name(facts["jobs"][a], facts["jobs"][a]["name"] or a)]
                       for n in testing}
-
-        def globs_for(job_id, ref):
-            globs = [g for g in (_filter_glob(p) for p in facts["paths"]) if g]
-            if facts["unsupported_filter"] or len(globs) != len(facts["paths"]):
-                notes.unknowns.append(Finding(subject=f"{path} job {job_id}", evidence=[ref], detail=(
-                    "The workflow's pull-request path filter uses negation or paths-ignore; the proposed rule "
-                    "triggers on every path. Narrow it if the job does not run on every change.")))
-                globs = []
-            globs = globs or ["**"]
-            touched = _owned(globs, files)
-            owners = {i for f in touched for i in _owners_of(f, surfaces)}
-            responsible = [s["id"] for s in product if s["id"] in owners]
-            if not responsible:
-                notes.unknowns.append(Finding(subject=f"{path} job {job_id}", evidence=[ref],
-                                              detail="No proposed surface owns the files this job covers."))
-            return globs, responsible
-
-        def propose(job_id, check_name, globs, responsible, question, source, ref, note=""):
-            rule_id = _slug(f"ci-{PurePosixPath(path).stem}-{job_id}", taken_rules)
-            rules.append({"id": rule_id, "title": f"CI: {title} / {check_name}", "paths": globs,
-                          "surfaces": responsible, "kind": "check", "stage": "merge",
-                          "question": question, "source": source})
-            notes.ask("rule", f"rule:{rule_id}", evidence=[ref], question=(
-                f"Rule {rule_id} mirrors CI the repository already runs on pull requests.{note} Keep it, and bind "
-                f"its check run in {GITHUB_CONFIG_PATH}, or remove it? Until bound, the gate shows it pending."),
-                proposed={"github_binding": {"rule_id": rule_id, "app_id": ACTIONS_APP_ID, "check_name": check_name}})
 
         for job_id, job in facts["jobs"].items():
             check_name = job["name"] or job_id
@@ -640,18 +705,18 @@ def _ci_rules(root, tree, notes, surfaces, files, taken_rules) -> list[dict]:
                     proposed={"unresolved_check": {"workflow": path, "job": job_id, "check_name": check_name,
                                                    "requires": "resolved check names", "aggregated_by": aggregate}})
                 continue
-            globs, responsible = globs_for(job_id, ref)
+            globs, responsible = globs_for(path, facts, job_id, ref)
             if not responsible:
                 continue
             if job_id in testing:
                 aggregate = covered_by.get(job_id) or []
-                propose(job_id, check_name, globs, responsible,
+                propose(path, title, job_id, check_name, globs, responsible,
                         f"Does the `{check_name}` job ({path}) pass on the candidate head?",
                         f"{path}:{number} runs `{command}` on pull requests.", ref,
                         f" `{aggregate[0]}` also aggregates it." if aggregate else "")
                 continue
             if _aggregates(job):
-                propose(job_id, check_name, globs, responsible,
+                propose(path, title, job_id, check_name, globs, responsible,
                         f"Does the `{check_name}` job ({path}, aggregating {needs}) pass on the candidate head?",
                         f"{path}:{job['line']}-{job['reads_needs']} runs on pull requests and aggregates {needs}: "
                         f"`if: {job['if']}`, and line {job['reads_needs']} evaluates the needed jobs' results.", ref)
@@ -714,7 +779,7 @@ def discover(root: Path) -> dict:
         source = f"{tree.basis}: no CODEOWNERS or package boundary divides the repository"
         if root_manifest:
             detail = next(e.detail for e in notes.evidence if e.source == root_manifest)
-            match = re.search(r"'([^']+)'", detail)
+            match = _QUOTED_NAME.search(detail)
             name = match.group(1) if match else name
             source = f"{root_manifest}: {detail}"
         surfaces.append({"id": _slug(name, taken, "repository"), "owner": UNASSIGNED, "paths": ["**"],
@@ -780,14 +845,19 @@ def discover(root: Path) -> dict:
             "an authorized user completing a workflow in staging, a persisted result read back)? Who may operate "
             "that destination? No delivery rule is proposed without your answer."))
 
-    inferred = {"version": 1,
-                "surfaces": [{k: s[k] for k in ("id", "owner", "paths", "expertise", "source")} for s in surfaces],
-                "rules": rules}
+    inferred_surfaces: list[dict[str, Any]] = [
+        {k: s[k] for k in ("id", "owner", "paths", "expertise", "source")} for s in surfaces
+    ]
+    inferred: dict[str, Any] = {
+        "version": 1,
+        "surfaces": inferred_surfaces,
+        "rules": rules,
+    }
     existing = _existing_policy(root, tree, notes)
     proposal = existing.model_dump(mode="json") if existing else inferred
     if existing:
         known = {s.id for s in existing.surfaces} | {r.id for r in existing.rules}
-        extra = [i["id"] for i in [*inferred["surfaces"], *inferred["rules"]] if i["id"] not in known]
+        extra = [i["id"] for i in [*inferred_surfaces, *rules] if i["id"] not in known]
         if extra:
             notes.ask("conflict", "policy", question=(
                 f"The approved policy is kept as the proposal. Discovery also inferred {', '.join(extra)} "
@@ -812,14 +882,15 @@ def discover(root: Path) -> dict:
     ).model_dump(mode="json", exclude=None if dependencies else {"dependencies"})
 
 
-def _blockers_from_dict(policy: dict) -> list[str]:
+def _blockers_from_dict(policy: dict[str, Any]) -> list[str]:
     found = []
     for s in policy.get("surfaces", []):
         if isinstance(s, dict) and s.get("owner") == UNASSIGNED:
             found.append(f"surface {s.get('id')!r} has no accountable owner")
     for item in [*policy.get("surfaces", []), *policy.get("rules", [])]:
-        if isinstance(item, dict) and any(isinstance(v, str) and re.search(r"<(what|maintainer)[^>]*>", v)
-                                          for v in item.values()):
+        if isinstance(item, dict) and any(
+            isinstance(v, str) and _PROPOSAL_PLACEHOLDER.search(v) for v in item.values()
+        ):
             found.append(f"{item.get('id')!r} still contains a proposal placeholder")
     return found
 
@@ -914,7 +985,7 @@ def _read(root: Path, rel: str) -> bytes | None:
 
 
 def _skill_name(surface_id: str, taken: set[str]) -> str:
-    base = "phactory-" + (re.sub(r"[^a-z0-9]+", "-", surface_id.lower()).strip("-") or "surface")
+    base = "phactory-" + (_NON_ALNUM.sub("-", surface_id.lower()).strip("-") or "surface")
     if base in taken:
         base = f"{base}-{_sha(surface_id)[:6]}"
     taken.add(base)
@@ -952,13 +1023,17 @@ def _coordinator_body(policy: Policy, repo: str, digest: str, skills: dict[str, 
     return "\n".join([
         f"# Phactory coordinator - {repo}",
         "",
-        f"Generated from `.phactory/policy.json` (digest `{digest[:12]}`). The policy on the base revision is the "
-        "authority; if this skill disagrees with it, the policy wins and `phactory activate --policy "
-        ".phactory/policy.json --apply` regenerates this file.",
+        (
+            f"Generated from `.phactory/policy.json` (digest `{digest[:12]}`). The policy on the base revision is the "
+            "authority; if this skill disagrees with it, the policy wins and `phactory activate --policy "
+            ".phactory/policy.json --apply` regenerates this file."
+        ),
         "",
-        "You take one requested outcome through this repository's delivery process: scope it, involve the owners "
-        "the policy names, integrate their work, and report what is proven and what is still pending. You "
-        "coordinate. You do not hold release authority.",
+        (
+            "You take one requested outcome through this repository's delivery process: scope it, involve the owners "
+            "the policy names, integrate their work, and report what is proven and what is still pending. You "
+            "coordinate. You do not hold release authority."
+        ),
         "",
         "## Factory",
         "",
@@ -974,20 +1049,28 @@ def _coordinator_body(policy: Policy, repo: str, digest: str, skills: dict[str, 
         "",
         "## Procedure",
         "",
-        "1. **Resume first.** Run `phactory work status`. An active task in this worktree is the work to "
-        "continue; its outcome, base, scope and recorded evidence live in `.git/phactory/work.sqlite3`, so a new "
-        "session resumes with every earlier decision intact. Use `phactory work history` for finished tasks.",
-        "2. **Start the task.** Restate the requested outcome in one sentence. Before implementation, declare the "
-        "intended paths: `phactory work start \"<outcome>\" --base <trusted base> --head <feature branch> --path "
-        "<path> [--path <path> ...]`. For a change that is already committed, omit `--path`; the actual diff "
-        "becomes the declared scope.",
-        "3. **Show the plan.** `phactory work next` names the direct owners and next action; `phactory explain` "
-        "lists every triggered rule, the reason it triggered, and its status. Share the intended result, owners "
-        "and next action with the contributor. Resolve any unowned path before assigning work.",
-        "4. **Assign implementation.** For each direct surface run `phactory brief --surface <surface>` and start "
-        "one BB child thread with that assignment. Run implementers one at a time in this checkout (or give each "
-        "its own worktree with `--new-environment worktree --base-branch <feature branch>` and integrate their "
-        "commits yourself); never let two children write the same files or worktree:",
+        (
+            "1. **Resume first.** Run `phactory work status`. An active task in this worktree is the work to "
+            "continue; its outcome, base, scope and recorded evidence live in `.git/phactory/work.sqlite3`, so a new "
+            "session resumes with every earlier decision intact. Use `phactory work history` for finished tasks."
+        ),
+        (
+            "2. **Start the task.** Restate the requested outcome in one sentence. Before implementation, declare the "
+            "intended paths: `phactory work start \"<outcome>\" --base <trusted base> --head <feature branch> --path "
+            "<path> [--path <path> ...]`. For a change that is already committed, omit `--path`; the actual diff "
+            "becomes the declared scope."
+        ),
+        (
+            "3. **Show the plan.** `phactory work next` names the direct owners and next action; `phactory explain` "
+            "lists every triggered rule, the reason it triggered, and its status. Share the intended result, owners "
+            "and next action with the contributor. Resolve any unowned path before assigning work."
+        ),
+        (
+            "4. **Assign implementation.** For each direct surface run `phactory brief --surface <surface>` and start "
+            "one BB child thread with that assignment. Run implementers one at a time in this checkout (or give each "
+            "its own worktree with `--new-environment worktree --base-branch <feature branch>` and integrate their "
+            "commits yourself); never let two children write the same files or worktree:"
+        ),
         "",
         "   ```sh",
         "   bb thread spawn --project \"$BB_PROJECT_ID\" --parent-self --environment \"$PWD\" \\",
@@ -1002,45 +1085,61 @@ def _coordinator_body(policy: Policy, repo: str, digest: str, skills: dict[str, 
         "   EOF",
         "   ```",
         "",
-        "5. **Integrate and hold the scope.** When an implementer returns, inspect its commits and run "
-        "`phactory work status`. If `outside_plan` lists paths, the diff has expanded: either reject it (send the "
-        "implementer back to remove the out-of-scope edits) or, when the expansion is needed, tell the contributor "
-        "what changed, declare it with `phactory work scope --path <path>`, and rerun `phactory explain` to see "
-        "the additional owner or check. Evidence whose inputs did not change carries forward; changed inputs "
-        "reopen only the affected obligations.",
-        "6. **Review.** For each pending review rule, run `phactory brief <rule> --packet <new-file.md>`. "
-        "Use a new file outside the checkout. Give the owner's reviewer thread the packet and its SHA-256. "
-        "It contains the review brief, scoped change and declared supporting files at the reviewed revision. "
-        "Keep prior verdicts out of the review. If the reviewer needs additional material, identify the file "
-        "and revision before collecting it. Route a requested correction back to the implementer (step 4), then "
-        "brief the review again on the new head.",
-        "7. **Record evidence honestly.** Record each returned verdict with the values from its brief: "
-        "`phactory record <rule> --actor \"<owner from the brief>\" --status passed|failed|skipped --evidence "
-        "\"<finding with file:line, and the reviewer thread>\" --reviewed-head <head> --fingerprint "
-        "<fingerprint>`. A local record is an agent attestation for the owner role. It does not satisfy the "
-        "GitHub gate, which counts only the named owner's own pull-request review. An absent reviewer stays "
-        "pending; never record a pass you did not observe, and never record skipped as passed.",
-        "8. **Checks and destinations.** Check rules are satisfied by the repository's own checks. Destination "
-        "rules need an observation in the named environment by someone authorized to operate it. Collect that "
-        "evidence or report it as outstanding; do not deploy or operate a destination yourself unless the "
-        "contributor explicitly authorizes that specific action.",
-        "9. **Close.** `phactory work close` succeeds only when the committed change stays inside its declared "
-        "scope and both merge and delivery are ready. Otherwise report exactly what is pending and who owes it. "
-        "Use `phactory work abandon --reason <text>` for discontinued work.",
+        (
+            "5. **Integrate and hold the scope.** When an implementer returns, inspect its commits and run "
+            "`phactory work status`. If `outside_plan` lists paths, the diff has expanded: either reject it (send the "
+            "implementer back to remove the out-of-scope edits) or, when the expansion is needed, tell the contributor "
+            "what changed, declare it with `phactory work scope --path <path>`, and rerun `phactory explain` to see "
+            "the additional owner or check. Evidence whose inputs did not change carries forward; changed inputs "
+            "reopen only the affected obligations."
+        ),
+        (
+            "6. **Review.** For each pending review rule, run `phactory brief <rule> --packet <new-file.md>`. "
+            "Use a new file outside the checkout. Give the owner's reviewer thread the packet and its SHA-256. "
+            "It contains the review brief, scoped change and declared supporting files at the reviewed revision. "
+            "Keep prior verdicts out of the review. If the reviewer needs additional material, identify the file "
+            "and revision before collecting it. Route a requested correction back to the implementer (step 4), then "
+            "brief the review again on the new head."
+        ),
+        (
+            "7. **Record evidence honestly.** Record each returned verdict with the values from its brief: "
+            "`phactory record <rule> --actor \"<owner from the brief>\" --status passed|failed|skipped --evidence "
+            "\"<finding with file:line, and the reviewer thread>\" --reviewed-head <head> --fingerprint "
+            "<fingerprint>`. A local record is an agent attestation for the owner role. It does not satisfy the "
+            "GitHub gate, which counts only the named owner's own pull-request review. An absent reviewer stays "
+            "pending; never record a pass you did not observe, and never record skipped as passed."
+        ),
+        (
+            "8. **Checks and destinations.** Check rules are satisfied by the repository's own checks. Destination "
+            "rules need an observation in the named environment by someone authorized to operate it. Collect that "
+            "evidence or report it as outstanding; do not deploy or operate a destination yourself unless the "
+            "contributor explicitly authorizes that specific action."
+        ),
+        (
+            "9. **Close.** `phactory work close` succeeds only when the committed change stays inside its declared "
+            "scope and both merge and delivery are ready. Otherwise report exactly what is pending and who owes it. "
+            "Use `phactory work abandon --reason <text>` for discontinued work."
+        ),
         "",
         "## Authority",
         "",
-        "- Never merge, push to a protected branch, approve a pull request, deploy, publish or perform a live "
-        "external action. A passing decision is technical advice, not permission.",
-        "- Never edit `.phactory/policy.json` or generated Factory files in the change being evaluated; a policy "
-        "revision goes through its own reviewed pull request.",
+        (
+            "- Never merge, push to a protected branch, approve a pull request, deploy, publish or perform a live "
+            "external action. A passing decision is technical advice, not permission."
+        ),
+        (
+            "- Never edit `.phactory/policy.json` or generated Factory files in the change being evaluated; a policy "
+            "revision goes through its own reviewed pull request."
+        ),
         "- Human decisions named by the policy stay with humans: ask the contributor, do not decide for them.",
         "",
         "## Report to the contributor",
         "",
-        "Outcome, branch and head; owners involved and why; findings with evidence; obligations passed, failed, "
-        "skipped and pending; scope changes; and the next human action (open or update the PR, owner review, "
-        "destination proof).",
+        (
+            "Outcome, branch and head; owners involved and why; findings with evidence; obligations passed, failed, "
+            "skipped and pending; scope changes; and the next human action (open or update the PR, owner review, "
+            "destination proof)."
+        ),
     ])
 
 
@@ -1049,8 +1148,10 @@ def _specialist_body(policy: Policy, surface: Surface, repo: str, digest: str) -
     return "\n".join([
         f"# Phactory specialist - {surface.id} ({repo})",
         "",
-        f"Generated from `.phactory/policy.json` (digest `{digest[:12]}`); the policy on the base revision wins "
-        "over this copy.",
+        (
+            f"Generated from `.phactory/policy.json` (digest `{digest[:12]}`); the policy on the base revision wins "
+            "over this copy."
+        ),
         "",
         f"- **Owner role:** {surface.owner}",
         f"- **Owned paths:** {', '.join(f'`{p}`' for p in surface.paths)}",
@@ -1066,25 +1167,31 @@ def _specialist_body(policy: Policy, surface: Surface, repo: str, digest: str) -
         "",
         "## Implementer mode",
         "",
-        f"Run `phactory brief --surface {surface.id}` (the coordinator usually supplies it). Edit only the "
-        "assigned paths, on the named branch. If the outcome needs any other path, stop and return the path and "
-        "reason to the coordinator instead of editing it. Commit, run the tests that cover your change, and "
-        "report Done / Evidence / Not tested / Blockers with the commit id.",
+        (
+            f"Run `phactory brief --surface {surface.id}` (the coordinator usually supplies it). Edit only the "
+            "assigned paths, on the named branch. If the outcome needs any other path, stop and return the path and "
+            "reason to the coordinator instead of editing it. Commit, run the tests that cover your change, and "
+            "report Done / Evidence / Not tested / Blockers with the commit id."
+        ),
         "",
         "## Reviewer mode",
         "",
-        "Read the coordinator's packet for the requested rule. Match its SHA-256 to the value the coordinator "
-        "supplied and identify the review head and fingerprint in the brief. Use the diff and supporting files "
-        "as review material. Request missing evidence before drawing a conclusion that depends on it. Answer the rule's "
-        "question with concrete findings: cite file:line, state the consequence, and name a specific correction "
-        "when one is needed. Say what you could not observe. Return: rule id, reviewed head, fingerprint, verdict "
-        "(passed, failed or skipped), and the evidence. Judge from the code and your expertise, not from the "
-        "author's description.",
+        (
+            "Read the coordinator's packet for the requested rule. Match its SHA-256 to the value the coordinator "
+            "supplied and identify the review head and fingerprint in the brief. Use the diff and supporting files "
+            "as review material. Request missing evidence before drawing a conclusion that depends on it. Answer the rule's "
+            "question with concrete findings: cite file:line, state the consequence, and name a specific correction "
+            "when one is needed. Say what you could not observe. Return: rule id, reviewed head, fingerprint, verdict "
+            "(passed, failed or skipped), and the evidence. Judge from the code and your expertise, not from the "
+            "author's description."
+        ),
         "",
         "## Authority",
         "",
-        "Your verdict is advice to the coordinator and the human owner. You never merge, push, approve a pull "
-        "request, deploy or change `.phactory/`.",
+        (
+            "Your verdict is advice to the coordinator and the human owner. You never merge, push, approve a pull "
+            "request, deploy or change `.phactory/`."
+        ),
     ])
 
 
@@ -1237,8 +1344,7 @@ def _read_manifest(root) -> tuple[Manifest | None, str | None]:
         for entry in manifest.files:
             valid = ((entry.kind == "workflow" and entry.path in allowed_workflows)
                      or (entry.kind == "runtime" and entry.path in allowed_runtime)
-                     or (entry.kind == "skill" and re.fullmatch(
-                         r"\.bb/skills/phactory-[A-Za-z0-9._-]+/SKILL\.md", entry.path)))
+                     or (entry.kind == "skill" and _SKILL_MANIFEST_PATH.fullmatch(entry.path)))
             if not valid or entry.path in seen:
                 raise ValueError(f"unexpected or duplicate managed path {entry.path!r}")
             seen.add(entry.path)
@@ -1288,8 +1394,11 @@ def _adopt_gate(root: Path, op: _Op, recorded: ManifestEntry, names: list[str], 
     The file must be exactly the recorded bytes apart from that one line, and the line must list exactly the
     review notice plus ``refresh_workflows``. Any other edit stays a conflict.
     """
+    raw = _read(root, op.path)
+    if raw is None:
+        return op
     try:
-        text = _read(root, op.path).decode("utf-8")
+        text = raw.decode("utf-8")
     except UnicodeDecodeError:
         return op
     found = _GATE_WORKFLOWS.findall(text)
@@ -1348,19 +1457,29 @@ def _plan(root: Path, policy: Policy | None, disable: bool):
             if skills.is_dir() and not skills.is_symlink():
                 for child in sorted(skills.glob("phactory-*/SKILL.md")):
                     desired[child.relative_to(root).as_posix()] = ("skill", None)
-    for rel, entry in recorded.items():
+    for rel, rec_entry in recorded.items():
         if rel not in desired:
-            desired[rel] = (entry.kind, None)
-    for rel, (kind, content) in sorted(desired.items()):
-        entry = recorded.get(rel)
-        stale = not disable and content is None
+            desired[rel] = (rec_entry.kind, None)
+    for rel, (kind, raw_content) in sorted(desired.items()):
+        entry: ManifestEntry | None = recorded.get(rel)
+        stale = not disable and raw_content is None
         if kind == "skill":
-            front, block = content if content is not None else ("", "")
+            if isinstance(raw_content, tuple):
+                front, block = raw_content
+            else:
+                front, block = "", ""
             op = _plan_skill(root, rel, front, block, entry, disable or stale)
         else:
-            op = _plan_file(root, rel, kind, content, entry, disable or stale)
-            if not disable and rel == WORKFLOW_PATH and op.action == "conflict" and entry is not None:
-                op = _adopt_gate(root, op, entry, refresh, content)
+            file_bytes = raw_content if isinstance(raw_content, bytes) else None
+            op = _plan_file(root, rel, kind, file_bytes, entry, disable or stale)
+            if (
+                not disable
+                and rel == WORKFLOW_PATH
+                and op.action == "conflict"
+                and entry is not None
+                and file_bytes is not None
+            ):
+                op = _adopt_gate(root, op, entry, refresh, file_bytes)
         if stale and op.action == "remove":
             op.reason = "no longer generated by this policy"
         if stale and op.action == "keep":
@@ -1380,10 +1499,12 @@ def _plan(root: Path, policy: Policy | None, disable: bool):
     if entries:
         body = Manifest(version=1, generator=_generator(), policy_digest=digest if not disable else None,
                         files=sorted(entries, key=lambda e: e.path))
-        content = (json.dumps(body.model_dump(mode="json"), indent=2) + "\n").encode()
+        manifest_bytes = (json.dumps(body.model_dump(mode="json"), indent=2) + "\n").encode()
         if manifest is not None and not disable and manifest.policy_digest == digest and manifest.files == body.files:
-            content = _read(root, MANIFEST_PATH)  # unchanged: keep generator string and bytes
-        ops.append(_manifest_op(root, content))
+            existing_manifest = _read(root, MANIFEST_PATH)
+            if existing_manifest is not None:
+                manifest_bytes = existing_manifest  # unchanged: keep generator string and bytes
+        ops.append(_manifest_op(root, manifest_bytes))
     elif manifest is not None or manifest_error:
         ops.append(_Op(MANIFEST_PATH, "manifest", "remove", "nothing generated remains"))
     return ops, conflicts, changes, digest, repo
@@ -1401,27 +1522,26 @@ def _exclusive(root: Path) -> Iterator[None]:
     import fcntl
     folder = Path(git(root, "rev-parse", "--absolute-git-dir").decode().strip()) / "phactory"
     folder.mkdir(parents=True, exist_ok=True)
-    handle = open(folder / "install.lock", "a+")
-    try:
+    with open(folder / "install.lock", "a+") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("Another `phactory activate` or `disable` is running in this checkout.") from None
         yield
-    finally:
-        handle.close()
 
 
 def _commit(root: Path, ops: list[_Op]) -> None:
     """Stage every new file, then replace targets in order; restore all of them if any step fails."""
-    writes = [o for o in ops if o.action in ("create", "update", "strip") and o.content is not None]
+    writes: list[tuple[_Op, bytes]] = [
+        (o, o.content) for o in ops if o.action in ("create", "update", "strip") and o.content is not None
+    ]
     removals = [o for o in ops if o.action == "remove"]
-    writes.sort(key=lambda o: o.kind == "manifest")  # manifest last
+    writes.sort(key=lambda pair: pair[0].kind == "manifest")  # manifest last
     staged: list[tuple[_Op, str]] = []
     created_dirs: list[Path] = []
     replaced: list[tuple[Path, bytes | None]] = []
     try:
-        for op in writes:
+        for op, content in writes:
             target = _guard(root, op.path)
             missing = []
             parent = target.parent
@@ -1434,7 +1554,7 @@ def _commit(root: Path, ops: list[_Op]) -> None:
             _guard(root, op.path)
             fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".phactory-", suffix=".tmp")
             with os.fdopen(fd, "wb") as handle:
-                handle.write(op.content)
+                handle.write(content)
                 handle.flush()
                 os.fsync(handle.fileno())
             os.chmod(tmp, 0o644)
@@ -1457,10 +1577,8 @@ def _commit(root: Path, ops: list[_Op]) -> None:
         for _, tmp in staged:
             Path(tmp).unlink(missing_ok=True)
         for directory in reversed(created_dirs):
-            try:
+            with suppress(OSError):
                 directory.rmdir()
-            except OSError:
-                pass
         raise
     for op in removals:
         parent = (root / op.path).parent
@@ -1473,7 +1591,7 @@ def _commit(root: Path, ops: list[_Op]) -> None:
 
 
 def _pinned_pydantic() -> str:
-    match = re.search(r"pydantic==([0-9][0-9A-Za-z.]*)", GATE_ASSET.read_text(encoding="utf-8"))
+    match = _PINNED_PYDANTIC.search(GATE_ASSET.read_text(encoding="utf-8"))
     return f"pydantic=={match.group(1)}" if match else "pydantic"
 
 
@@ -1495,17 +1613,31 @@ def _services() -> list[dict[str, str]]:
 
 def _authority(disable: bool) -> list[str]:
     if disable:
-        return ["Applying removes only files Phactory generated and recorded, unless they were edited; the policy "
-                "and .phactory/github.json stay. Nothing is committed or pushed.",
+        return [
+            (
+                "Applying removes only files Phactory generated and recorded, unless they were edited; the policy "
+                "and .phactory/github.json stay. Nothing is committed or pushed."
+            ),
+            (
                 f"Remove `{GATE_CHECK}` from any branch ruleset that requires it before merging the removal, or "
-                "pull requests will wait for a check that no longer runs."]
-    return ["Applying writes only the files listed here, in this checkout. It does not commit, push, open a pull "
-            "request, or change repository settings.",
-            "The Factory takes effect only when a reviewed pull request merges these files into the protected branch.",
+                "pull requests will wait for a check that no longer runs."
+            ),
+        ]
+    return [
+        (
+            "Applying writes only the files listed here, in this checkout. It does not commit, push, open a pull "
+            "request, or change repository settings."
+        ),
+        "The Factory takes effect only when a reviewed pull request merges these files into the protected branch.",
+        (
             f"The gate starts in advisory mode (neutral check). Enforcement needs a maintainer-reviewed "
-            f"{GITHUB_CONFIG_PATH} with \"mode\": \"enforce\" and an administrator requiring `{GATE_CHECK}`.",
+            f"{GITHUB_CONFIG_PATH} with \"mode\": \"enforce\" and an administrator requiring `{GATE_CHECK}`."
+        ),
+        (
             "No generated component can merge, deploy, publish or approve on a person's behalf; local evidence is "
-            "an attestation and does not count as a GitHub review."]
+            "an attestation and does not count as a GitHub review."
+        ),
+    ]
 
 
 def _next(disable: bool, applied: bool, conflicts, blockers, paths) -> list[str]:
@@ -1527,9 +1659,14 @@ def configure(root: Path, policy: Policy | None, *, apply: bool = False, disable
     root = Path(root).resolve()
     if repo_root(root).resolve() != root:
         raise ValueError(f"{root} is not the top level of a Git working tree.")
-    if disable == (policy is not None):
-        raise ValueError("Supply a policy to activate, or disable=True without a policy.")
-    blockers = [] if disable else _blockers_from_dict(policy.model_dump(mode="json"))
+    if disable:
+        if policy is not None:
+            raise ValueError("Supply a policy to activate, or disable=True without a policy.")
+        blockers: list[str] = []
+    else:
+        if policy is None:
+            raise ValueError("Supply a policy to activate, or disable=True without a policy.")
+        blockers = _blockers_from_dict(policy.model_dump(mode="json"))
 
     def build():
         return _plan(root, policy, disable)

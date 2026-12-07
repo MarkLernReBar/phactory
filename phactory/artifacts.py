@@ -1,8 +1,8 @@
 """Publish a complete local artifact without overwriting an existing file."""
 
 import os
-from pathlib import Path
 import tempfile
+from pathlib import Path
 
 
 def write_new_file(out: Path, data: bytes) -> None:

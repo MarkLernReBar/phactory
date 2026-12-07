@@ -38,21 +38,21 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import sys
 import unicodedata
-from typing import Any, Callable, Literal
 import urllib.error
-from urllib.parse import urlencode
 import urllib.request
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import urlencode
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .core import Decision, Obligation, Observation, Policy, decide, parse_json
+from .core import Decision, Obligation, Observation, ObservationStatus, Policy, decide, parse_json
 from .repository import RepositoryError, git, make_change, read_policy, revision
-
 
 CONFIG_PATH = ".phactory/github.json"
 GATE_CHECK_NAME = "phactory/merge"
@@ -60,6 +60,8 @@ GITHUB_ACTIONS_APP_ID = 15368
 # A candidate that edits these defines which Actions jobs run on its own head and what they report.
 WORKFLOW_PREFIXES = (".github/workflows/", ".github/actions/")
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_REPO_ID = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+_API_PATH = re.compile(r"(/[A-Za-z0-9_.-]+)+")
 VERDICTS = ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")
 FAILED_CONCLUSIONS = {"failure", "timed_out", "action_required", "startup_failure"}
 SKIPPED_CONCLUSIONS = {"skipped", "neutral"}
@@ -154,7 +156,7 @@ class GitHubConfig(BaseModel):
     def _logins(cls, value: dict[str, str]) -> dict[str, str]:
         normalized = {}
         for role, login in value.items():
-            name = login[1:] if login.startswith("@") else login
+            name = login.removeprefix("@")
             if not LOGIN.fullmatch(name):
                 raise ValueError(f"reviewers[{role!r}] must be one GitHub login, got {login!r}")
             normalized[role] = name
@@ -182,7 +184,7 @@ class GitHubConfig(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def _no_self_evidence_or_duplicates(self) -> "GitHubConfig":
+    def _no_self_evidence_or_duplicates(self) -> GitHubConfig:
         seen: set[tuple[str, int, str]] = set()
         for binding in self.checks:
             if binding.check_name == GATE_CHECK_NAME:
@@ -203,7 +205,7 @@ class GitHubConfig(BaseModel):
         """The GitHub login that answers for a policy owner, or why there is none."""
         if owner in self.reviewers:
             return self.reviewers[owner], None
-        name = owner[1:] if owner.startswith("@") else owner
+        name = owner.removeprefix("@")
         if "/" in name:
             return None, (f"Owner `{owner}` is a team; reviews are verified per login. Map the role to one "
                           f"login in {CONFIG_PATH} `reviewers` or name a login in the policy.")
@@ -263,7 +265,7 @@ class GitHubClient:
 
     def __init__(self, repository: str, token: str, *, api_url: str = "https://api.github.com",
                  graphql_url: str | None = None, transport: Transport = urllib_transport):
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        if not _REPO_ID.fullmatch(repository):
             raise GateError(f"Not a GitHub repository identity: {repository!r}")
         if not token:
             raise GateError("GITHUB_TOKEN is not set")
@@ -302,7 +304,7 @@ class GitHubClient:
         return data["data"]
 
     def _get(self, path: str, params: dict[str, Any] | None) -> tuple[Any, dict[str, str]]:
-        if not re.fullmatch(r"(/[A-Za-z0-9_.-]+)+", path) or "/../" in path + "/":
+        if not _API_PATH.fullmatch(path) or "/../" in path + "/":
             raise GateError(f"Refusing API path {path!r}")
         url = self._base + path + ("?" + urlencode(params) if params else "")
         status, response_headers, body = self._transport("GET", url, self._headers(), None)
@@ -389,7 +391,7 @@ def edited_by_others(client: GitHubClient, reviews: list[dict[str, Any]]) -> set
         nodes = client.query(REVIEW_EDITS, {"ids": chunk}).get("nodes")
         if not isinstance(nodes, list) or len(nodes) != len(chunk):
             raise GateError("GitHub did not return the edit history of every review")
-        for node_id, node in zip(chunk, nodes):
+        for node_id, node in zip(chunk, nodes, strict=True):
             if not isinstance(node, dict) or node.get("id") != node_id:
                 raise GateError(f"GitHub returned no edit history for review {node_id}")
             if node.get("lastEditedAt") is None:
@@ -435,23 +437,24 @@ def review_evidence(
         if not verdicts or verdicts[-1]["state"] == "DISMISSED":
             notes.append(f"Awaiting an approving review from {who} containing `{marker}`.")
             continue
-        review: dict[str, Any] | None = verdicts[-1]
+        review: dict[str, Any] = verdicts[-1]
         if verdicts[-1]["state"] == "APPROVED":
-            review = None
+            found_review: dict[str, Any] | None = None
             for candidate in reversed(verdicts):
                 if candidate["state"] != "APPROVED":
                     break
                 if any(rule == obligation.rule_id for rule, _ in markers(candidate.get("body"))):
-                    review = candidate
+                    found_review = candidate
                     break
-            if review is None:
+            if found_review is None:
                 notes.append(f"{who} approved without a marker for this rule. An approval counts only for the "
                              f"rules it names; approve again with `{marker}` in the review body.")
                 continue
-            if int(review["id"]) in untrusted:
+            if int(found_review["id"]) in untrusted:
                 notes.append(f"{who}'s approval was edited by someone else, so its markers do not count. "
                              "Re-review at head needed.")
                 continue
+            review = found_review
         reviewed = review.get("commit_id")
         if not isinstance(reviewed, str) or not SHA.fullmatch(reviewed):
             notes.append(f"{who}'s review names no commit; re-review needed.")
@@ -480,7 +483,7 @@ def review_evidence(
     return observations, notes
 
 
-def _run_state(run: dict[str, Any]) -> str:
+def _run_state(run: dict[str, Any]) -> Literal["pending", "passed", "failed", "skipped"]:
     if run.get("status") != "completed":
         return "pending"
     conclusion = run.get("conclusion")
@@ -501,7 +504,7 @@ def check_evidence(
     if not bindings:
         return None, [f"No trusted check source is declared for this rule in {CONFIG_PATH}."]
     touches_workflows = any(path.startswith(WORKFLOW_PREFIXES) for path in changed_paths)
-    states: list[str] = []
+    states: list[Literal["pending", "passed", "failed", "skipped"]] = []
     evidence: list[str] = []
     notes: list[str] = []
     for binding in bindings:
@@ -537,9 +540,15 @@ def check_evidence(
                 notes.append(f"{label}: {detail}; awaiting a completed run.")
             elif state != "passed":
                 notes.append(f"{label}: {detail}.")
-    status = next((s for s in ("failed", "pending", "skipped") if s in states), "passed")
-    if status == "pending":
+    status: ObservationStatus
+    if "failed" in states:
+        status = "failed"
+    elif "pending" in states:
         return None, notes
+    elif "skipped" in states:
+        status = "skipped"
+    else:
+        status = "passed"
     return Observation(
         rule_id=obligation.rule_id, fingerprint=obligation.fingerprint, head=head,
         actor="github-checks:" + ",".join(sorted({f"{b.app_id}/{b.check_name}" for b in bindings})),
@@ -708,9 +717,17 @@ def open_pulls_for_head(client: GitHubClient, head: str) -> list[int]:
                   if (pr.get("head") or {}).get("sha") == head)
 
 
-def _for_head(reason: str, client: GitHubClient, head: str, trust: dict[str, str]) -> Trigger:
+def _for_head(
+    reason: str, client: GitHubClient, head: str, *, default_branch: str, untrusted: str
+) -> Trigger:
     numbers = open_pulls_for_head(client, head)
-    return Trigger(reason=reason, numbers=numbers, heads={n: head for n in numbers}, **trust)
+    return Trigger(
+        reason=reason,
+        numbers=numbers,
+        heads={n: head for n in numbers},
+        default_branch=default_branch,
+        untrusted=untrusted,
+    )
 
 
 def publishing_trust(event_name: str, github_ref: str, default_branch: str) -> str:
@@ -738,34 +755,61 @@ def resolve_trigger(event_name: str, event: dict[str, Any], client: GitHubClient
     default_branch = repo.get("default_branch")
     if not isinstance(default_branch, str) or not default_branch:
         raise GateError("Event does not name the repository's default branch")
-    trust = {"default_branch": default_branch,
-             "untrusted": publishing_trust(event_name, github_ref, default_branch)}
+    untrusted = publishing_trust(event_name, github_ref, default_branch)
     if event_name in ("pull_request_target", "pull_request_review"):
         pr = event["pull_request"]
         number = int(pr["number"])
         head = (pr.get("head") or {}).get("sha")
-        return Trigger(reason=f"{event_name} ({event.get('action', '')})", numbers=[number],
-                       heads={number: head} if isinstance(head, str) and SHA.fullmatch(head) else {}, **trust)
+        return Trigger(
+            reason=f"{event_name} ({event.get('action', '')})",
+            numbers=[number],
+            heads={number: head} if isinstance(head, str) and SHA.fullmatch(head) else {},
+            default_branch=default_branch,
+            untrusted=untrusted,
+        )
     if event_name == "workflow_dispatch":
         raw = str((event.get("inputs") or {}).get("pull_request", "")).strip()
         if not raw.isdigit():
             raise GateError("workflow_dispatch needs a numeric pull_request input")
-        return Trigger(reason=f"manual workflow_dispatch for #{raw}", numbers=[int(raw)], **trust)
+        return Trigger(
+            reason=f"manual workflow_dispatch for #{raw}",
+            numbers=[int(raw)],
+            default_branch=default_branch,
+            untrusted=untrusted,
+        )
     if event_name == "check_run":
         run = event["check_run"]
         app_id, name = (run.get("app") or {}).get("id"), str(run.get("name", ""))
         head = _event_sha(run.get("head_sha"))
         if name == GATE_CHECK_NAME:
-            return Trigger(reason="the gate's own check run completed; nothing to do", **trust)
+            return Trigger(
+                reason="the gate's own check run completed; nothing to do",
+                default_branch=default_branch,
+                untrusted=untrusted,
+            )
         if trusted_config is not None and not trusted_config.watches(app_id, name):
-            return Trigger(reason=f"check run `{name}` (app {app_id}) is not declared evidence; nothing to do",
-                           **trust)
-        return _for_head(f"check run `{name}` (app {app_id}) completed on `{head[:12]}`", client, head, trust)
+            return Trigger(
+                reason=f"check run `{name}` (app {app_id}) is not declared evidence; nothing to do",
+                default_branch=default_branch,
+                untrusted=untrusted,
+            )
+        return _for_head(
+            f"check run `{name}` (app {app_id}) completed on `{head[:12]}`",
+            client,
+            head,
+            default_branch=default_branch,
+            untrusted=untrusted,
+        )
     if event_name == "workflow_run":
         run = event["workflow_run"]
         head = _event_sha(run.get("head_sha"))
-        return _for_head(f"workflow run `{run.get('name', '')}` ({run.get('event', '')}) completed on "
-                         f"`{head[:12]}`", client, head, trust)
+        return _for_head(
+            f"workflow run `{run.get('name', '')}` ({run.get('event', '')}) completed on `{head[:12]}`",
+            client,
+            head,
+            default_branch=default_branch,
+            untrusted=untrusted,
+        )
     raise GateError(f"Unsupported event {event_name!r}")
 
 
@@ -791,10 +835,16 @@ def render(result: GateResult, trigger: Trigger) -> str:
     else:
         d = result.decision
         mode = "advisory — this check never blocks" if result.mode == "advisory" else "enforce"
-        lines += [f"**Merge: {d.merge_status}** · Delivery: {d.delivery_status} · Mode: {mode}", "",
-                  f"Policy and check sources from {_code(result.base_ref)} at {_code(result.base[:12])}, run by the "
-                  f"protected branch's runtime; diff from merge base {_code(d.base[:12])}. "
-                  "The candidate was read as Git objects only.", ""]
+        lines += [
+            f"**Merge: {d.merge_status}** · Delivery: {d.delivery_status} · Mode: {mode}",
+            "",
+            (
+                f"Policy and check sources from {_code(result.base_ref)} at {_code(result.base[:12])}, run by the "
+                f"protected branch's runtime; diff from merge base {_code(d.base[:12])}. "
+                "The candidate was read as Git objects only."
+            ),
+            "",
+        ]
         if d.obligations:
             lines += ["| Status | Rule | Kind · stage | Question | Why | Next |", "|---|---|---|---|---|---|"]
             for o in d.obligations:
@@ -811,10 +861,15 @@ def render(result: GateResult, trigger: Trigger) -> str:
             lines += ["Not counted:"] + [f"- {_code(r.observation.rule_id)} from {_cell(r.observation.actor)}: "
                                          f"{r.reason} — {_cell(r.detail)}" for r in d.rejected_observations] + [""]
         if result.review_requests:
-            lines += ["**To approve a review rule,** an owner listed below submits an *Approve* review on this "
-                      "head whose body contains the rule's line. One review may carry several lines; an approval "
-                      "without a rule's line does not count for it. A change request from an owner fails every "
-                      "rule that owner answers for until they approve again.", ""]
+            lines += [
+                (
+                    "**To approve a review rule,** an owner listed below submits an *Approve* review on this "
+                    "head whose body contains the rule's line. One review may carry several lines; an approval "
+                    "without a rule's line does not count for it. A change request from an owner fails every "
+                    "rule that owner answers for until they approve again."
+                ),
+                "",
+            ]
             for rule_id, (marker, logins) in result.review_requests.items():
                 who = ", ".join(logins) or "no eligible owner (see Next)"
                 lines += [f"{_code(rule_id)} · {_cell(who)}", "", "```text", marker, "```", ""]

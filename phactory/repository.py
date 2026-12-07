@@ -3,21 +3,21 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import re
 import subprocess
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from .core import (
     AbsentEvidence,
     Change,
+    EvidenceFileState,
     Policy,
     PresentEvidence,
     load_policy,
     required_evidence_paths,
     validate_evidence_path,
 )
-
 
 POLICY_PATH = ".phactory/policy.json"
 
@@ -136,9 +136,18 @@ def make_change(root: Path, base: str, head: str, repository: str | None = None,
     if fields.pop() or len(fields) % 2:
         raise RepositoryError("Git returned an incomplete change inventory.")
     files: dict[str, str] = {}
-    for header, name in zip(fields[::2], fields[1::2]):
+    for header, name in zip(fields[::2], fields[1::2], strict=True):
         # Includes modes and before/after object IDs (including zero IDs on delete/add).
         files[name.decode("utf-8")] = header.decode("ascii")
-    evidence = evidence_at(root, head_sha, required_evidence_paths(policy, list(files))) if policy else {}
+    evidence: dict[str, EvidenceFileState] = (
+        {
+            path: state
+            for path, state in evidence_at(
+                root, head_sha, required_evidence_paths(policy, list(files))
+            ).items()
+        }
+        if policy
+        else {}
+    )
     return Change(repository=repository or repository_id(root), base=ancestor, head=head_sha, files=files,
                   evidence=evidence)

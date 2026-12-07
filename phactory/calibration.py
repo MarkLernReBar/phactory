@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path, PurePosixPath
 import re
 import sys
+from pathlib import Path, PurePosixPath
 
 from pydantic import ValidationError
 
@@ -204,7 +204,7 @@ def calibrate(root: Path, proposal_path: Path | None, output: Path):
               "'dependency' at the save prompt.", file=sys.stderr)
     else:
         prompt += ")"
-    chosen = {}
+    chosen: dict[int, str] = {}
     while True:
         policy = Policy.model_validate({"version": 1, "surfaces": reviewed, "rules": rules})
         content = policy.model_dump_json(indent=2)

@@ -160,8 +160,10 @@ class PolicyValidationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_json('{"x": NaN}')
         with self.assertRaises(ValueError):
-            load_change('{"repository":"r","base":"%s","head":"%s","files":{"a":"%s","a":"%s"}}'
-                        % (BASE, HEAD, oid(1), oid(2)))
+            load_change(
+                f'{{"repository":"r","base":"{BASE}","head":"{HEAD}",'
+                f'"files":{{"a":"{oid(1)}","a":"{oid(2)}"}}}}'
+            )
 
 
 class ChangeValidationTest(unittest.TestCase):
@@ -525,15 +527,15 @@ class FreshnessTest(unittest.TestCase):
 class SelectiveReuseTest(unittest.TestCase):
     """Policy revisions reopen only obligations whose material inputs changed."""
 
-    files = {"ui/a.ts": modified(1, 2), "api/v1/x.py": modified(3, 4)}
+    files = (("ui/a.ts", modified(1, 2)), ("api/v1/x.py", modified(3, 4)))
 
     def proofs(self):
-        d0 = decide(policy(), change(self.files), [])
+        d0 = decide(policy(), change(dict(self.files)), [])
         return [observe(d0, "ui-review", "UI owner"), observe(d0, "api-contract", "API owner"),
                 observe(d0, "api-tests", "ci", "passed", "ok")]
 
     def statuses(self, mutate):
-        d = decide(policy(mutate), change(self.files, head=HEAD2), self.proofs())
+        d = decide(policy(mutate), change(dict(self.files), head=HEAD2), self.proofs())
         return {o.rule_id: o.status for o in d.obligations if o.stage == "merge"}
 
     def test_surface_expertise_change_reopens_only_its_rules(self):

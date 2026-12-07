@@ -2,11 +2,11 @@
 
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from pydantic import ValidationError
@@ -113,7 +113,7 @@ class Repo(unittest.TestCase):
 
     def cli_discover(self):
         proc = subprocess.run([sys.executable, "-m", "phactory", "discover", "--repo", str(self.repo), "--json"],
-                              env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True)
+                              env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
 

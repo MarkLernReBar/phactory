@@ -8,12 +8,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 from phactory.cli import owner_brief, present
 from phactory.core import Change, Policy, decide, policy_digest
@@ -468,8 +468,8 @@ class LimitTest(PacketCase):
         # Long file: excerpt around the change plus navigation.
         self.assertIn("Long file (300 lines", text)
         self.assertIn("150 | CHANGED-MIDDLE", text)
-        self.assertIn("… lines 1–126 omitted …", text)
-        self.assertIn("… lines 174–300 omitted …", text)
+        self.assertIn("… lines 1\u2013126 omitted …", text)
+        self.assertIn("… lines 174\u2013300 omitted …", text)
         self.assertNotIn("| line 10\n", text)
         # Long evidence file: omitted with reason.
         self.assertIn("Content omitted: 1 lines, 3001 bytes exceeds the packet's full-text limit", text)

@@ -7,11 +7,11 @@ validation of the bundled library and packaging examples.
 
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 from phactory.cli import Replay
 from phactory.core import load_policy
@@ -156,6 +156,7 @@ def run_cli(cwd, *args):
         env={**os.environ, "PYTHONPATH": str(ROOT)},
         capture_output=True,
         text=True,
+        check=False,
     )
 
 

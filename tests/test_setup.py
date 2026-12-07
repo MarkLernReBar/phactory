@@ -1,11 +1,11 @@
 import fcntl
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from phactory import setup
@@ -171,17 +171,17 @@ class Scratch(unittest.TestCase):
 
 class Discovery(Scratch):
     def build_monorepo(self):
-        self.write(".github/CODEOWNERS", "\n".join([
-            "# owners",
-            "*            @alice",
-            "/web/        @bob",
-            "/api/        @org/backend",
-            "/shared/     @carol @dave",
-            "/web/        @erin",
-            "/docs/[a-z]* @frank",
-            "*.md         @gina",
-            "",
-        ]))
+        self.write(
+            ".github/CODEOWNERS",
+            "# owners\n"
+            "*            @alice\n"
+            "/web/        @bob\n"
+            "/api/        @org/backend\n"
+            "/shared/     @carol @dave\n"
+            "/web/        @erin\n"
+            "/docs/[a-z]* @frank\n"
+            "*.md         @gina\n",
+        )
         self.write("web/app.ts", "export {}\n")
         self.write("web/README.md", "web\n")
         self.write("web/app.test.ts", "test\n")
@@ -412,7 +412,7 @@ class Installation(Scratch):
         probe = subprocess.run([sys.executable, "-P", "-s", "-c",
                                 "import phactory.github, phactory.core; print(phactory.github.__file__)"],
                                cwd=self.repo, env={**os.environ, "PYTHONPATH": ".phactory/runtime"},
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, check=False)
         self.assertEqual(probe.returncode, 0, probe.stderr)
         self.assertIn(".phactory/runtime/phactory/github.py", probe.stdout)
 
@@ -586,7 +586,7 @@ class RefreshWorkflows(Scratch):
         return (self.repo / setup.WORKFLOW_PATH).read_text()
 
     def listed(self):
-        [line] = [l for l in self.gate().splitlines() if l.startswith("    workflows: ")]
+        [line] = [row for row in self.gate().splitlines() if row.startswith("    workflows: ")]
         return json.loads(line.removeprefix("    workflows: "))
 
     def changed(self, result):
@@ -641,7 +641,7 @@ class RefreshWorkflows(Scratch):
         # Only the workflows line differs from the packaged gate; triggers, permissions and jobs are untouched.
         packaged = setup.GATE_ASSET.read_text().splitlines()
         rendered = self.gate().splitlines()
-        self.assertEqual([i for i, (a, b) in enumerate(zip(packaged, rendered)) if a != b],
+        self.assertEqual([i for i, (a, b) in enumerate(zip(packaged, rendered, strict=True)) if a != b],
                          [packaged.index('    workflows: ["Phactory review notice"]')])
         self.assertEqual(len(packaged), len(rendered))
         self.assertEqual(set(self.actions(setup.configure(self.repo, LIBRARY, apply=True)).values()), {"unchanged"})
@@ -672,7 +672,7 @@ class RefreshWorkflows(Scratch):
     def test_invalid_names_or_config_are_rejected_without_writes_and_disable_still_works(self):
         setup.configure(self.repo, LIBRARY, apply=True)
         installed = self.snapshot()
-        bad = ["", "   ", " CI", "CI ", "CI\nname: x", "CI\r", "C\tI", "C I", "C\u0085I", "C​I",
+        bad = ["", "   ", " CI", "CI ", "CI\nname: x", "CI\r", "C\tI", "C\u2028I", "C\u0085I", "C\u200bI",
                "${{ github.event.workflow_run.name }}", "CI*", "C?", "Build [linux]", "!CI", "C++", "a\\b",
                "Phactory", "phactory", "Phactory review notice"]
         for name in bad:

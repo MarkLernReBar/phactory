@@ -1,4 +1,5 @@
 """Self-contained browser view of an offline policy simulation."""
+
 from __future__ import annotations
 
 from html import escape
@@ -6,7 +7,6 @@ from pathlib import Path
 
 from .artifacts import write_new_file
 from .simulation import Simulation
-
 
 _STYLE = """
 :root{color-scheme:light dark;--paper:#f7f6f2;--ink:#192724;--muted:#53605b;--line:#c7cdc7;--accent:#146345;--wash:#e0ece3;--warn:#895012}

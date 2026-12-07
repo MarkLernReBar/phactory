@@ -1,9 +1,9 @@
 import json
 import os
-from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 from phactory.core import Policy, policy_digest
 from phactory.simulation import MAX_LIMIT, Simulation, format_simulation, simulate

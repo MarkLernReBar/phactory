@@ -6,10 +6,10 @@ Each test builds a throwaway repository. Commit IDs are local to the test.
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 from phactory.core import Observation, Policy, decide, load_policy
 from phactory.repository import RepositoryError, evidence_at, make_change

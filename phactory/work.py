@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from datetime import datetime, timezone
 import json
-from pathlib import Path
 import sqlite3
 import uuid
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
 
 from .core import Change, Observation, PlannedEvidence, decide, required_evidence_paths
 from .repository import git, make_change, read_policy, repository_id, revision
@@ -82,7 +82,7 @@ def start(root, title, base, head, paths):
         db.execute("INSERT INTO work VALUES (?, ?, ?, ?, ?, ?, NULL)",
                    (work_id, title, identity, base_sha, ref, json.dumps(sorted(set(paths)))))
         db.execute("INSERT INTO task_times(work_id,started_at) VALUES (?,?)",
-                   (work_id, datetime.now(timezone.utc).isoformat()))
+                   (work_id, datetime.now(UTC).isoformat()))
         return report(root, db, active(db))
 
 
@@ -187,7 +187,7 @@ def finish(root, reason=None):
             snapshot.update(state="abandoned", reason=reason)
         db.execute("UPDATE work SET terminal=? WHERE id=?", (json.dumps(snapshot), row["id"]))
         db.execute("UPDATE task_times SET finished_at=? WHERE work_id=?",
-                   (datetime.now(timezone.utc).isoformat(), row["id"]))
+                   (datetime.now(UTC).isoformat(), row["id"]))
         return snapshot
 
 

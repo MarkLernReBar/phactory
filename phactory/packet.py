@@ -40,13 +40,13 @@ a signature.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
 import os
-from pathlib import Path
 import re
 import subprocess
 import unicodedata
+from dataclasses import dataclass
+from pathlib import Path
 
 from .artifacts import write_new_file
 from .core import Change, Obligation, Policy, decide, parse_file_change, policy_digest
@@ -142,7 +142,10 @@ def _raw_entries(root: Path, base: str, head: str, paths: list[str]) -> list[tup
     if fields.pop() or len(fields) % 2:
         raise RepositoryError("Git returned an incomplete change listing.")
     try:
-        return [(name.decode("utf-8"), header.decode("ascii")) for header, name in zip(fields[::2], fields[1::2])]
+        return [
+            (name.decode("utf-8"), header.decode("ascii"))
+            for header, name in zip(fields[::2], fields[1::2], strict=True)
+        ]
     except UnicodeDecodeError as exc:
         raise RepositoryError("Git listed a path that is not valid UTF-8.") from exc
 
@@ -206,10 +209,15 @@ def _visible(text: str) -> tuple[str, int]:
     return _MAYBE_HAZARD.sub(replace, text), count
 
 
+_BACKTICKS = re.compile(r"`+")
+_MARKDOWN_PUNCT = re.compile(r"([!-/:-@\[-`{-~])")
+_DIFF_HEADER = re.compile(r"^diff --git ", re.MULTILINE)
+
+
 def _code(text: str) -> str:
     """An inline code span showing ``text`` exactly (after control escaping)."""
     shown, _ = _visible(text)
-    longest = max((len(run) for run in re.findall(r"`+", shown)), default=0)
+    longest = max((len(run) for run in _BACKTICKS.findall(shown)), default=0)
     ticks = "`" * (longest + 1)
     pad = " " if shown.strip(" ") and (shown[0] in "` " or shown[-1] in "` ") else ""
     return f"{ticks}{pad}{shown}{pad}{ticks}"
@@ -218,11 +226,11 @@ def _code(text: str) -> str:
 def _inline(text: str) -> str:
     """Single-line prose with every ASCII punctuation character escaped."""
     shown, _ = _visible(text.replace("\n", " "))
-    return re.sub(r"([!-/:-@\[-`{-~])", r"\\\1", shown)
+    return _MARKDOWN_PUNCT.sub(r"\\\1", shown)
 
 
 def _fence(body: str, info: str = "") -> str:
-    longest = max((len(run) for run in re.findall(r"`+", body)), default=0)
+    longest = max((len(run) for run in _BACKTICKS.findall(body)), default=0)
     ticks = "`" * max(3, longest + 1)
     return f"{ticks}{info}\n{body}\n{ticks}"
 
@@ -383,12 +391,12 @@ def _patch_sections(root: Path, base: str, head: str, path: str, empty_tree: str
     # Patch sections start at "diff --git "; content lines always carry a
     # one-character prefix, so this split is exact. Git emits sections in the
     # same order as the raw listing, two for a type change.
-    starts = [m.start() for m in re.finditer(r"^diff --git ", text, re.MULTILINE)]
-    sections = [text[a:b] for a, b in zip(starts, starts[1:] + [len(text)])]
+    starts = [m.start() for m in _DIFF_HEADER.finditer(text)]
+    sections = [text[a:b] for a, b in zip(starts, [*starts[1:], len(text)], strict=True)]
     expected = [name for name, header in entries for _ in range(2 if header.split(" ")[-1] == "T" else 1)]
     if text[: starts[0] if starts else len(text)] or len(sections) != len(expected):
         raise RepositoryError(f"Git's patch for {path!r} did not match its change listing.")
-    return "".join(s for s, name in zip(sections, expected) if name == path).rstrip("\n")
+    return "".join(s for s, name in zip(sections, expected, strict=True) if name == path).rstrip("\n")
 
 
 def _excerpt_ranges(diff: str | None, total: int, context: int) -> list[tuple[int, int]]:
@@ -423,28 +431,32 @@ def _candidate_text(side: _Side, status: str, diff: str | None, limits: PacketLi
     lines, notes = _lines(side.text)
     width = max(1, len(str(len(lines))))
     if status == "A" and diff and len(lines) <= limits.max_full_text_lines:
-        return [f"Added file: its complete text is the diff above (lines 1–{len(lines)})." if lines
+        return [f"Added file: its complete text is the diff above (lines 1\u2013{len(lines)})." if lines
                 else "Added empty file.", *notes]
     if len(side.text.encode("utf-8")) <= limits.max_full_text_bytes and len(lines) <= limits.max_full_text_lines:
         if not lines:
             return notes
         body, count = _numbered(lines, 1, len(lines), width)
         return [f"Complete text, {len(lines)} lines.", _fence(body), *notes, *_escaped_note(count)]
-    out = [f"Long file ({len(lines)} lines, {side.size} bytes): the complete text is not included. "
-           f"Excerpts below show the changed regions with {limits.excerpt_context} lines of context. "
-           f"Read the whole file in a clone with {_code(f'git cat-file -p {side.oid}')}."]
+    out = [
+        (
+            f"Long file ({len(lines)} lines, {side.size} bytes): the complete text is not included. "
+            f"Excerpts below show the changed regions with {limits.excerpt_context} lines of context. "
+            f"Read the whole file in a clone with {_code(f'git cat-file -p {side.oid}')}."
+        )
+    ]
     ranges = _excerpt_ranges(diff, len(lines), limits.excerpt_context)
     if not ranges:
         out.append("No excerpt is available because the diff was omitted.")
     previous = 0
     for first, last in ranges:
         if first > previous + 1:
-            out.append(f"… lines {previous + 1}–{first - 1} omitted …")
+            out.append(f"… lines {previous + 1}\u2013{first - 1} omitted …")
         body, count = _numbered(lines, first, last, width)
-        out += [f"Lines {first}–{last} of {len(lines)}:", _fence(body), *_escaped_note(count)]
+        out += [f"Lines {first}\u2013{last} of {len(lines)}:", _fence(body), *_escaped_note(count)]
         previous = last
     if ranges and previous < len(lines):
-        out.append(f"… lines {previous + 1}–{len(lines)} omitted …")
+        out.append(f"… lines {previous + 1}\u2013{len(lines)} omitted …")
     return out + notes
 
 
@@ -458,9 +470,13 @@ def _evidence_text(side: _Side, limits: PacketLimits) -> list[str]:
         return ["Symbolic link; the target below is shown as text and was not followed.", *_text_block(side.text)]
     lines, notes = _lines(side.text)
     if len(side.text.encode("utf-8")) > limits.max_full_text_bytes or len(lines) > limits.max_full_text_lines:
-        return [f"Content omitted: {len(lines)} lines, {side.size} bytes exceeds the packet's full-text limit "
+        return [
+            (
+                f"Content omitted: {len(lines)} lines, {side.size} bytes exceeds the packet's full-text limit "
                 f"({limits.max_full_text_lines} lines or {limits.max_full_text_bytes} bytes). "
-                f"Read it in a clone with {_code(f'git cat-file -p {side.oid}')}."]
+                f"Read it in a clone with {_code(f'git cat-file -p {side.oid}')}."
+            )
+        ]
     if not lines:
         return notes
     body, count = _numbered(lines, 1, len(lines), len(str(len(lines))))
@@ -515,9 +531,11 @@ def _render(policy: Policy, change: Change, obligation: Obligation, brief: str, 
     out: list[str] = [
         f"# Phactory review packet: {_inline(obligation.rule_id)}",
         "",
-        "This document is the complete review material for one obligation. Every file below was read from "
-        "immutable Git objects at the named commits; no working-tree file, network service or candidate code "
-        "was used. Judge only what it contains and name anything you could not assess.",
+        (
+            "This document is the complete review material for one obligation. Every file below was read from "
+            "immutable Git objects at the named commits; no working-tree file, network service or candidate code "
+            "was used. Judge only what it contains and name anything you could not assess."
+        ),
         "",
         "## Binding",
         "",
@@ -555,9 +573,15 @@ def _render(policy: Policy, change: Change, obligation: Obligation, brief: str, 
             "part of this packet." if excluded else "The candidate changes no other paths.", ""]
 
     sides: dict[str, tuple[_Side, _Side, str]] = {}
-    out += ["## Diff (base → review head)", "",
+    out += [
+        "## Diff (base → review head)",
+        "",
+        (
             "Literal `git diff` output for each reviewed path, without renames, external drivers, textconv "
-            "or repository attributes.", ""]
+            "or repository attributes."
+        ),
+        "",
+    ]
     diffs: dict[str, str | None] = {}
     for path in obligation.paths:
         (src_mode, src_oid), (dst_mode, dst_oid), status = endpoints[path]
@@ -600,15 +624,24 @@ def _render(policy: Policy, change: Change, obligation: Obligation, brief: str, 
         side = _classify(entry[0], entry[1], data, sizes, limits)
         out += [f"Present at the review head: {_metadata(side)}.", "", *_evidence_text(side, limits), ""]
 
-    out += ["## Reading this packet", "",
-            "- Numbered lines use the form `line | text`; the number and separator are not file content.",
+    out += [
+        "## Reading this packet",
+        "",
+        "- Numbered lines use the form `line | text`; the number and separator are not file content.",
+        (
             "- Characters that could alter rendering (controls, bidirectional and zero-width formatting, line "
-            "separators) are shown as ⟨U+XXXX⟩ and counted where they occur.",
+            "separators) are shown as ⟨U+XXXX⟩ and counted where they occur."
+        ),
+        (
             "- Omitted content is always marked with its reason and a command that reproduces it from the "
-            "object id.",
+            "object id."
+        ),
+        (
             "- The SHA-256 issued with this file covers its exact bytes. Verify it with `shasum -a 256`. It "
-            "detects alteration; it is not a signature.",
-            ""]
+            "detects alteration; it is not a signature."
+        ),
+        "",
+    ]
     return "\n".join(out)
 
 

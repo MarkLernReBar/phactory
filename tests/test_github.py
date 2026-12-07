@@ -8,19 +8,30 @@ import contextlib
 import io
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import tempfile
 import textwrap
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from phactory import github
 from phactory.core import decide
 from phactory.github import (
-    GATE_CHECK_NAME, GITHUB_ACTIONS_APP_ID, REVIEW_NOTICE_NAME, REVIEW_NOTICE_WORKFLOW, GateError, GitHubClient,
-    GitHubConfig, Trigger, check_run_payloads, evaluate_pull_request, gate, resolve_trigger, review_marker,
+    GATE_CHECK_NAME,
+    GITHUB_ACTIONS_APP_ID,
+    REVIEW_NOTICE_NAME,
+    REVIEW_NOTICE_WORKFLOW,
+    GateError,
+    GitHubClient,
+    GitHubConfig,
+    Trigger,
+    check_run_payloads,
+    evaluate_pull_request,
+    gate,
+    resolve_trigger,
+    review_marker,
 )
 from phactory.repository import make_change, read_policy
 
@@ -375,7 +386,8 @@ class GateTest(unittest.TestCase):
         self.update_base(policy=extra)
         self.write("ui/app.ts", "export const app = 2\n")
         head = self.push_pr()
-        status = lambda: {o.rule_id: o.status for o in self.evaluate().decision.obligations}
+        def status():
+            return {o.rule_id: o.status for o in self.evaluate().decision.obligations}
         cases = [
             ([review(1, "OctoLogin", "APPROVED", head, 1, "LGTM")], "pending", "pending"),
             ([self.approval(1, "OctoLogin", head, 1, "ui-review")], "passed", "pending"),
@@ -613,7 +625,7 @@ class GateTest(unittest.TestCase):
         del self.api.routes["/pulls/7"]
         event = self.event(action="synchronize",
                            pull_request={"number": 7, "head": {"sha": head, "repo": {"full_name": REPO}}})
-        trigger, [result], [payload] = gate(self.ci, "pull_request_target", event, self.client, github_ref=MAIN)
+        _trigger, [result], [payload] = gate(self.ci, "pull_request_target", event, self.client, github_ref=MAIN)
         self.assertIn("404", result.error)
         self.assertEqual((payload["head_sha"], payload["conclusion"]), (head, "failure"))
 
@@ -729,7 +741,7 @@ class GateTest(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as stdout:
             self.assertEqual(github.main(["gate", "--root", str(self.ci)]), 0)
         self.assertIn("merge ready", stdout.getvalue())
-        match = re.fullmatch(r"check_runs<<(phactory_[0-9a-f]{32})\n(.*)\n\1\n", output.read_text(), re.S)
+        match = re.fullmatch(r"check_runs<<(phactory_[0-9a-f]{32})\n(.*)\n\1\n", output.read_text(), re.DOTALL)
         [payload] = json.loads(match.group(2))
         self.assertEqual((payload["head_sha"], payload["conclusion"]), (head, "success"))
         self.assertEqual(payload["details_url"], f"https://github.com/{REPO}/actions/runs/99")
@@ -742,7 +754,7 @@ class WorkflowTemplate(unittest.TestCase):
     text = (ROOT / "phactory/assets/github-gate.yml").read_text()
 
     def triggers(self):
-        return re.findall(r"^  ([a-z_]+):$", self.text.split("\npermissions:")[0].split("\non:\n")[1], re.M)
+        return re.findall(r"^  ([a-z_]+):$", self.text.split("\npermissions:")[0].split("\non:\n")[1], re.MULTILINE)
 
     def test_runs_default_branch_code_and_never_the_candidate(self):
         self.assertEqual(self.triggers(), ["pull_request_target", "workflow_run", "check_run", "workflow_dispatch"])
@@ -762,7 +774,7 @@ class WorkflowTemplate(unittest.TestCase):
         self.assertEqual(github.TRUSTED_EVENTS, ("pull_request_target", "workflow_run", "check_run", "workflow_dispatch"))
 
     def test_results_for_one_head_are_serialized(self):
-        [group] = re.findall(r"^  group: (.*)$", self.text, re.M)
+        [group] = re.findall(r"^  group: (.*)$", self.text, re.MULTILINE)
         for source in ("pull_request.head.sha", "check_run.head_sha", "workflow_run.head_sha"):
             self.assertIn(source, group)
         self.assertIn("cancel-in-progress: false", self.text)
@@ -774,20 +786,20 @@ class WorkflowTemplate(unittest.TestCase):
         self.assertIn("\npermissions: {}\n", notice)
         self.assertNotIn("${{", notice)
         self.assertNotIn("uses:", notice)
-        self.assertEqual(re.findall(r"^\s+- name: .*\n\s+run: (.*)$", notice, re.M), ["'true'"])
+        self.assertEqual(re.findall(r"^\s+- name: .*\n\s+run: (.*)$", notice, re.MULTILINE), ["'true'"])
 
     def test_permissions_are_read_only_except_one_named_check(self):
         self.assertIn("\npermissions: {}\n", self.text)
         evaluate, publish = self.text.split("\n  publish:\n")
         self.assertNotIn("write", evaluate.split("jobs:")[1])
-        self.assertEqual(re.findall(r"^\s+([a-z-]+): write$", publish, re.M), ["checks"])
+        self.assertEqual(re.findall(r"^\s+([a-z-]+): write$", publish, re.MULTILINE), ["checks"])
         self.assertIn('"repos/$REPOSITORY/check-runs"', publish)
         self.assertNotIn("${{", publish.split("run: |")[1])  # values reach the shell only via env
 
     def test_publish_step_posts_each_payload_to_the_named_check_endpoint(self):
         script = textwrap.dedent(self.text.split("\n  publish:\n")[1].split("run: |\n")[1])
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
             log = tmp / "gh.log"
             (tmp / "gh").write_text(f'#!/bin/bash\necho "$*" >> {log}\ncat >> {log}\n')
             (tmp / "gh").chmod(0o755)

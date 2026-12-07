@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 import sqlite3
 import sys
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .core import decide, load_policy as parse_policy, parse_json
-from .repository import make_change, read_policy, repo_root
 from . import work
+from .core import decide, parse_json
+from .core import load_policy as parse_policy
+from .repository import make_change, read_policy, repo_root
 
 
 class Case(BaseModel):
@@ -178,6 +179,10 @@ def parser():
     cp.add_argument("--proposed", type=Path, required=True)
     cp.add_argument("--repository-id")
 
+    claims_check = sub("claims-check", "Validate behavioral claims and detect cross-PR conflicts.")
+    claims_check.add_argument("--registry", type=Path, required=True, help="Path to behavioral_claims.yaml")
+    claims_check.add_argument("--prs", type=Path, required=True, help="JSON list of open PR claim snapshots")
+
     evidence = sub("record", "Attach a local observation to the active task.")
     evidence.add_argument("rule")
     evidence.add_argument("--actor", required=True)
@@ -204,6 +209,31 @@ def run(args):
     if args.command == "validate":
         p = parse_policy(args.policy.read_bytes())
         return {"valid": True, "surfaces": len(p.surfaces), "rules": len(p.rules)}
+    if args.command == "claims-check":
+        from .merge_queue import PullRequestClaims, detect_claim_conflicts, load_behavioral_claims, validate_pr_claims
+        registry = load_behavioral_claims(args.registry)
+        raw_prs = parse_json(args.prs.read_bytes())
+        if not isinstance(raw_prs, list):
+            raise ValueError("PR snapshot file must contain a JSON array.")
+        prs = [
+            PullRequestClaims.model_validate(
+                {
+                    **row,
+                    "changed_files": tuple(row.get("changed_files", ())),
+                    "dispositions": {int(k): v for k, v in (row.get("dispositions") or {}).items()},
+                }
+            )
+            for row in raw_prs
+        ]
+        issues = [issue.model_dump(mode="json") for pr in prs for issue in validate_pr_claims(pr, registry)]
+        conflicts = [conflict.model_dump(mode="json") for conflict in detect_claim_conflicts(prs, registry)]
+        blocking = len(issues) + sum(1 for c in conflicts if not c["dispositioned"])
+        return {
+            "clean": blocking == 0,
+            "blocking_count": blocking,
+            "issues": issues,
+            "conflicts": conflicts,
+        }
     use_archive = args.command in {"replay", "compare", "simulate"} or (args.command in {"brief", "explain"} and bool(args.base))
     root = repo_root(args.repo, allow_bare=use_archive)
     if args.command == "simulate":
@@ -319,7 +349,7 @@ def present(args, result):
                      f"Scope: {b['scope_basis']} | Head: {b['head']}", b["expertise"],
                      "", "## Assigned files", *b["assigned_paths"], "", "## Proof obligations"]
             lines += [f"- {o['rule_id']}: {o['question']}" for o in b["obligations"]]
-            return "\n".join(lines + ["", b["instructions"]])
+            return "\n".join([*lines, "", b["instructions"]])
         return format_review(b)
     if args.command == "explain":
         d = result["decision"]
@@ -360,7 +390,10 @@ def main(argv=None):
     try:
         result = run(args)
         print(present(args, result))
-        return 1 if args.command == "replay" and not result["matched"] else 0
+        return 1 if (
+            (args.command == "replay" and not result["matched"])
+            or (args.command == "claims-check" and not result["clean"])
+        ) else 0
     except (ValueError, OSError, sqlite3.Error) as exc:
         print(f"phactory: {exc}", file=sys.stderr)
         return 2

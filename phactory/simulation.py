@@ -27,8 +27,8 @@ from __future__ import annotations
 
 import hashlib
 import os
-from pathlib import Path
 import unicodedata
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -37,7 +37,7 @@ from .core import Policy, canonical_json, decide, policy_digest
 from .repository import RepositoryError, git, make_change, repository_id, revision
 
 MAX_LIMIT = 500
-METHOD = "phactory.simulation.v1"
+METHOD: Literal["phactory.simulation.v1"] = "phactory.simulation.v1"
 LIMIT_REASON = (
     f"limit must be 1-{MAX_LIMIT}: each sampled commit costs several Git reads and one decision, "
     "and older history says less about how the current policy would behave."
@@ -167,6 +167,7 @@ def simulate(root: Path, policy: Policy, ref: str, limit: int) -> Simulation:
         for p in c.unowned:
             unowned_paths[p] = unowned_paths.get(p, 0) + 1
 
+    history_end: Literal["limit", "root", "shallow_boundary"]
     if more:
         history_end = "limit"
     elif walked and walked[-1][0] in shallow:

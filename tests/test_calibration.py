@@ -1,10 +1,11 @@
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
+from typing import Any, ClassVar
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -13,7 +14,7 @@ def run_interview(root, answers):
     return subprocess.run(
         [sys.executable, "-m", "phactory", "calibrate", "--repo", str(root),
          "--from", str(root / "discovery.json"), "--out", str(root / "result.json"), "--json"],
-        input="\n".join(answers) + "\n", cwd=root, text=True, capture_output=True,
+        input="\n".join(answers) + "\n", cwd=root, text=True, capture_output=True, check=False,
         env={**os.environ, "PYTHONPATH": str(ROOT)},
     )
 
@@ -95,7 +96,7 @@ class MaintainerCalibration(unittest.TestCase):
 
 
 class DependencyReviewOptIn(unittest.TestCase):
-    DISCOVERY = {
+    DISCOVERY: ClassVar[dict[str, Any]] = {
         "policy": {"version": 1, "rules": [], "surfaces": [
             {"id": "repo", "owner": "maintainers", "paths": ["**"], "expertise": "Whole repo", "source": "CODEOWNERS"},
             {"id": "web", "owner": "web-team", "paths": ["apps/web/**"], "expertise": "Web app", "source": "CODEOWNERS"},
@@ -108,7 +109,7 @@ class DependencyReviewOptIn(unittest.TestCase):
         ],
     }
     # Accept both surfaces unchanged, add none, no proposed or manual rules.
-    REVIEWED = ["yes", "", "", "", "", "", "yes", "", "", "", "", "", "no", "no"]
+    REVIEWED: ClassVar[list[str]] = ["yes", "", "", "", "", "", "yes", "", "", "", "", "", "no", "no"]
 
     def interview(self, answers, discovery=None):
         folder = tempfile.TemporaryDirectory()

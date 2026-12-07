@@ -15,19 +15,20 @@ its ``package`` rename; and any value of the wrong type. Cargo is never run and 
 
 from __future__ import annotations
 
-from pathlib import PurePosixPath
 import re
-from typing import Mapping
+from collections.abc import Mapping
+from pathlib import PurePosixPath
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from .core import validate_path
 
-__all__ = ["DeclaredDependency", "MANIFEST_NAME", "declared_dependencies"]
+__all__ = ["MANIFEST_NAME", "DeclaredDependency", "declared_dependencies"]
 
 MANIFEST_NAME = "Cargo.toml"
 _REGULAR_MODES = {"100644", "100755"}
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_WINDOWS_DRIVE = re.compile(r"[A-Za-z]:")
 
 
 class DeclaredDependency(BaseModel):
@@ -55,7 +56,7 @@ class DeclaredDependency(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def _distinct(self) -> "DeclaredDependency":
+    def _distinct(self) -> DeclaredDependency:
         if self.consumer_manifest == self.provider_manifest:
             raise ValueError("a manifest cannot declare a dependency on itself")
         return self
@@ -79,7 +80,7 @@ def _resolve(consumer: str, value: object, entries: Mapping[str, tuple[str, str]
     """The tracked provider manifest a ``path`` value names, relative to the consumer's directory, or None."""
     if not isinstance(value, str) or not value or _CONTROL.search(value) or "\\" in value:
         return None
-    if value.startswith("/") or re.match(r"[A-Za-z]:", value):
+    if value.startswith("/") or _WINDOWS_DRIVE.match(value):
         return None
     stack = list(PurePosixPath(consumer).parent.parts)
     for part in value.split("/"):

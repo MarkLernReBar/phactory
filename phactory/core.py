@@ -82,7 +82,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cache, lru_cache
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -97,41 +97,41 @@ from pydantic import (
 )
 
 __all__ = [
-    "SCHEMA_VERSION",
     "FINGERPRINT_SCHEME",
-    "Surface",
-    "Rule",
-    "Policy",
-    "Change",
-    "Observation",
-    "Trigger",
-    "Evidence",
-    "EvidenceInput",
-    "PresentEvidence",
+    "PLANNED",
+    "SCHEMA_VERSION",
     "AbsentEvidence",
-    "PlannedEvidence",
+    "Change",
+    "Decision",
+    "Evidence",
     "EvidenceFileState",
+    "EvidenceInput",
+    "FileChange",
     "Obligation",
+    "Observation",
     "PathOwner",
     "PathOwnership",
+    "PlannedEvidence",
+    "Policy",
+    "PresentEvidence",
     "RejectedObservation",
-    "Decision",
-    "FileChange",
-    "decide",
+    "Rule",
+    "Surface",
+    "Trigger",
     "canonical_json",
-    "parse_json",
-    "load_policy",
+    "decide",
     "load_change",
     "load_observations",
-    "policy_digest",
+    "load_policy",
     "match_path",
-    "validate_path",
-    "validate_pattern",
-    "pattern_specificity",
     "parse_file_change",
+    "parse_json",
+    "pattern_specificity",
+    "policy_digest",
     "required_evidence_paths",
     "validate_evidence_path",
-    "PLANNED",
+    "validate_path",
+    "validate_pattern",
 ]
 
 SCHEMA_VERSION = 1
@@ -284,18 +284,20 @@ _DOUBLE = "**"
 
 
 @lru_cache(maxsize=4096)
+def _compile_segment(segment: str) -> re.Pattern[str]:
+    regex = "".join(
+        ".*" if ch == "*" else "." if ch == "?" else re.escape(ch) for ch in segment
+    )
+    return re.compile(regex, re.DOTALL)
+
+
+@lru_cache(maxsize=4096)
 def _compile_pattern(pattern: str) -> tuple[str | re.Pattern[str], ...]:
     validate_pattern(pattern)
-    compiled: list[str | re.Pattern[str]] = []
-    for segment in pattern.split("/"):
-        if segment == _DOUBLE:
-            compiled.append(_DOUBLE)
-            continue
-        regex = "".join(
-            ".*" if ch == "*" else "." if ch == "?" else re.escape(ch) for ch in segment
-        )
-        compiled.append(re.compile(regex, re.DOTALL))
-    return tuple(compiled)
+    return tuple(
+        _DOUBLE if segment == _DOUBLE else _compile_segment(segment)
+        for segment in pattern.split("/")
+    )
 
 
 def match_path(pattern: str, path: str) -> bool:
@@ -304,7 +306,7 @@ def match_path(pattern: str, path: str) -> bool:
     segments = path.split("/")
     last = len(parts) - 1
 
-    @lru_cache(maxsize=None)
+    @cache
     def matches(i: int, j: int) -> bool:
         if i == len(parts):
             return j == len(segments)
@@ -478,7 +480,7 @@ class Policy(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def _cross_references(self) -> "Policy":
+    def _cross_references(self) -> Policy:
         surface_ids = [s.id for s in self.surfaces]
         rule_ids = [r.id for r in self.rules]
         for label, ids in (("surface", surface_ids), ("rule", rule_ids)):
@@ -548,7 +550,7 @@ class Change(BaseModel):
         return data
 
     @model_validator(mode="after")
-    def _files(self) -> "Change":
+    def _files(self) -> Change:
         if len(self.base) != len(self.head):
             raise ValueError("base and head use different object id lengths")
         for path, value in self.files.items():
@@ -825,7 +827,7 @@ def _ownership(policy: Policy, path: str, value: str) -> PathOwnership:
 def _combine(statuses: list[ObligationStatus]) -> ObligationStatus:
     for status in ("failed", "pending", "skipped"):
         if status in statuses:
-            return status  # type: ignore[return-value]
+            return status
     return "passed"
 
 
@@ -995,23 +997,25 @@ def decide(policy: Policy, change: Change, observations: list[Observation]) -> D
 
     rejected: list[RejectedObservation] = []
     seen: set[str] = set()
+
+    def reject(obs: Observation, reason: RejectionReason, detail: str) -> None:
+        rejected.append(RejectedObservation(observation=obs, reason=reason, detail=detail))
+
     for observation in observations:
         key = canonical_json(observation)
         if key in seen:
             continue
         seen.add(key)
 
-        def reject(reason: RejectionReason, detail: str) -> None:
-            rejected.append(RejectedObservation(observation=observation, reason=reason, detail=detail))
-
         item = triggered.get(observation.rule_id)
         if observation.rule_id not in rules:
-            reject("unknown_rule", f"policy has no rule {observation.rule_id!r}")
+            reject(observation, "unknown_rule", f"policy has no rule {observation.rule_id!r}")
         elif item is None:
-            reject("not_triggered", f"rule {observation.rule_id!r} does not apply to this change")
+            reject(observation, "not_triggered", f"rule {observation.rule_id!r} does not apply to this change")
         elif item.required_actors and observation.actor not in item.required_actors:
             role = "an owner" if item.rule.kind == "review" else "the verifier"
             reject(
+                observation,
                 "unauthorized_actor",
                 f"{observation.actor!r} is not {role} named by rule {observation.rule_id!r} "
                 f"(authorized: {', '.join(item.required_actors)})",
@@ -1022,9 +1026,10 @@ def decide(policy: Policy, change: Change, observations: list[Observation]) -> D
                 detail = "fingerprint differs at the current head: different repository, rule or policy"
             else:
                 detail = f"assessed different material at {observation.head[:12]}; inputs have changed"
-            reject("fingerprint_mismatch", detail)
+            reject(observation, "fingerprint_mismatch", detail)
         elif item.unresolved:
             reject(
+                observation,
                 "unresolved_evidence",
                 "evidence not resolved at the candidate head: " + ", ".join(item.unresolved),
             )
