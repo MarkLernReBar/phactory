@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "surfaces": [
+    {
+      "id": "format",
+      "owner": "format-maintainer",
+      "paths": [
+        "src/**",
+        "tests/**"
+      ],
+      "expertise": "Owns the public record format. Existing records may omit optional fields. Trace a read across versions and name the test that exercises it.",
+      "source": "Library maintainer's compatibility policy for this example."
+    },
+    {
+      "id": "docs",
+      "owner": "docs-maintainer",
+      "paths": [
+        "README.md",
+        "docs/**"
+      ],
+      "expertise": "Owns published behavior descriptions and installation examples.",
+      "source": "Library maintainer's documentation responsibility."
+    }
+  ],
+  "rules": [
+    {
+      "id": "compatibility",
+      "title": "Persisted record compatibility",
+      "evidence_paths": ["tests/test_format.py"],
+      "paths": [
+        "src/**"
+      ],
+      "surfaces": [
+        "format"
+      ],
+      "kind": "review",
+      "stage": "merge",
+      "question": "Which previously written records are affected, and what evidence supports the compatibility conclusion?",
+      "source": "Example library public format agreement."
+    },
+    {
+      "id": "install",
+      "title": "Consumer installation",
+      "paths": [
+        "src/**"
+      ],
+      "surfaces": [
+        "format"
+      ],
+      "kind": "destination",
+      "stage": "delivery",
+      "question": "Can a clean consumer install the built package and read a previously written record?",
+      "source": "Example library release acceptance."
+    }
+  ]
+}

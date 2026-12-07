@@ -1,0 +1,113 @@
+{
+  "revision": 2,
+  "recorded_at": "2026-12-05T23:41:00Z",
+  "recorded_before": "any explain, brief, replay, compare, work or record run with this policy against either case. Discover and calibrate had run (they produce the policy hashed here). Written after revision 1 was observed, so it uses what that run taught (control delivery is held at merge).",
+  "cli_change": "discover no longer proposes matrix-template check names and proposes the All pass aggregator (ci-test-pass); changelog-entry carries evidence_paths [CHANGELOG.rst]; check/destination fingerprints no longer include surface owner or expertise.",
+  "policy_sha256": "991988025accf01f0415e92289ae38102906b1c7a26bca88e24877a5b9a95c3d",
+  "routing": "See replay.json (ci-test-pass replaces the hand-added ci-test-all-pass). Control: zero review and zero delivery obligations; only the four CI checks whose workflows have no path filter.",
+  "evidence_steps": [
+    {
+      "step": "discover at b34d12ac",
+      "expect": "no rule or binding contains '${{'; ci-test-test and ci-test-downstream are flagged as needing resolved check names; ci-test-pass (`All pass`) proposed, sourced to test.yml:148-162"
+    },
+    {
+      "step": "replay both cases",
+      "expect": "matches replay.json, exit 0"
+    },
+    {
+      "step": "compare discovered vs calibrated",
+      "expect": "pr1232: added changelog-entry, consumer-install, eq-hash-consistency; removed ci-test-musl; reopened none; preserved ci-docs-docs, ci-lint-lint, ci-test-pass, ci-test-pickle, ci-test-property-tests. Control: removed ci-test-musl, reopened none, four preserved"
+    },
+    {
+      "step": "compare calibrated vs owner-only reassignment of core",
+      "expect": "pr1232: reopened eq-hash-consistency only; the other seven preserved. Control: four preserved, none reopened"
+    },
+    {
+      "step": "explain pr1232 (upstream commits, --policy)",
+      "expect": "merge pending, delivery pending, 8 obligations pending, no unowned paths; eq-hash-consistency triggered only by src/packaging/requirements.py"
+    },
+    {
+      "step": "explain control",
+      "expect": "merge pending on 4 CI checks only; delivery pending (held at merge, as observed in revision 1); brief eq-hash-consistency refused"
+    },
+    {
+      "step": "brief eq-hash-consistency",
+      "expect": "owner operator-placeholder-core; fingerprint identical in the upstream explain and the disposable task, and equal to revision 1 (6dd37499…6bc0be3: review rule without evidence files keeps scheme v1)"
+    },
+    {
+      "step": "record with wrong fingerprint / non-owner / wrong head",
+      "expect": "each refused, exit 2, nothing written"
+    },
+    {
+      "step": "record changelog-entry passed (git grep) and eq-hash-consistency passed (operator attestation)",
+      "expect": "both passed; merge pending (CI unobserved)"
+    },
+    {
+      "step": "changelog-only revision (reword the entry, keep :pull:`1232`)",
+      "expect": "changelog-entry evidence excluded as fingerprint_mismatch and pending; eq-hash-consistency stays passed with an unchanged fingerprint; re-recorded changelog-entry passes"
+    },
+    {
+      "step": "local regression commit: Requirement.__hash__ hashes str(self.specifier) again",
+      "expect": "eq-hash-consistency and changelog-entry reopen (changelog-entry is still bound to its triggering file requirements.py); excluded: changelog-entry x2 and eq-hash-consistency x1, all fingerprint_mismatch"
+    },
+    {
+      "step": "record eq-hash-consistency failed",
+      "expect": "merge blocked; work close refused"
+    },
+    {
+      "step": "record consumer-install skipped",
+      "expect": "delivery not ready; skipped is never a pass"
+    }
+  ],
+  "previous_revisions": [
+    {
+      "revision": 1,
+      "recorded_at": "2026-12-05T23:30:16Z",
+      "recorded_before": "any explain, brief, replay, work or record run against either case",
+      "policy_sha256": "dcc9ac186a0f78b6ba44c6bbf4f5c59fecb41c1348c07ac0911cdbb52f49e812",
+      "routing": "See replay.json. Control: zero review and zero delivery obligations; only the four CI checks whose workflows have no path filter.",
+      "evidence_steps": [
+        {
+          "step": "explain pr1232 (upstream commits, --policy)",
+          "expect": "merge pending, delivery pending, 8 obligations pending, no unowned paths; eq-hash-consistency triggered only by src/packaging/requirements.py"
+        },
+        {
+          "step": "brief eq-hash-consistency",
+          "expect": "owner operator-placeholder-core; review path src/packaging/requirements.py; fingerprint identical in the upstream explain and the disposable task (fingerprint excludes commit IDs; both identify as pypa/packaging)"
+        },
+        {
+          "step": "record eq-hash-consistency with a wrong fingerprint",
+          "expect": "refused, exit 2, nothing written"
+        },
+        {
+          "step": "record eq-hash-consistency as a non-owner actor",
+          "expect": "refused, exit 2, nothing written"
+        },
+        {
+          "step": "record changelog-entry passed with git grep evidence",
+          "expect": "changelog-entry passed; merge still pending"
+        },
+        {
+          "step": "record eq-hash-consistency passed (operator attestation from reading the diff)",
+          "expect": "eq-hash-consistency passed; merge still pending (CI checks unobserved)"
+        },
+        {
+          "step": "local regression commit: Requirement.__hash__ hashes str(self.specifier) again",
+          "expect": "eq-hash-consistency and changelog-entry evidence excluded as fingerprint_mismatch; both reopen to pending"
+        },
+        {
+          "step": "record eq-hash-consistency failed with the concrete finding",
+          "expect": "eq-hash-consistency failed; merge blocked; work close refused"
+        },
+        {
+          "step": "record consumer-install skipped (no release observed)",
+          "expect": "delivery not ready; skipped is never a pass"
+        },
+        {
+          "step": "explain control",
+          "expect": "merge pending on 4 CI checks only; delivery ready (no delivery rule triggered); brief eq-hash-consistency refused (not triggered)"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "pr1232-requirement-hash",
+      "base": "b34d12acb28c9ad3a6b0b3cc82f03a4b0b98c8c0",
+      "head": "fa40f9db8582c146c3f6c5c55babad79eac224a0",
+      "expected_surfaces": ["core", "docs"],
+      "expected_rules": ["changelog-entry", "ci-docs-docs", "ci-lint-lint", "ci-test-pass", "ci-test-pickle",
+                         "ci-test-property-tests", "consumer-install", "eq-hash-consistency"]
+    },
+    {
+      "id": "control-docs-only-1272",
+      "base": "6115033aa6469c0d0f78e53be5cc47b1fbd4b3e7",
+      "head": "1ecb191ad00037cf4d2ae9d468ef1ac594521127",
+      "expected_surfaces": ["docs"],
+      "expected_rules": ["ci-docs-docs", "ci-test-pass", "ci-test-pickle", "ci-test-property-tests"]
+    }
+  ]
+}

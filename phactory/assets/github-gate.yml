@@ -1,0 +1,104 @@
+# Phactory gate. Installed by `phactory activate`; remove with `phactory disable`.
+#
+# Trust boundary: GitHub takes this file from the default branch (workflow_run,
+# check_run), from the PR's base branch (pull_request_target) or from the ref a
+# person picks (workflow_dispatch). The publish job runs only when that is the
+# default branch, so no candidate-edited copy of this file publishes. The
+# runtime is .phactory/runtime from the default branch; the policy and
+# .phactory/github.json come from the PR's base. The PR's commits are fetched
+# as Git objects and diffed; they are never checked out, imported or executed.
+#
+# Reviews: GitHub runs review-triggered workflows from the PR's own copy, so
+# this file does not subscribe to them. The permissionless companion
+# .github/workflows/phactory-review-notice.yml ("Phactory review notice")
+# completes on each review and starts this workflow via workflow_run. Without
+# it, `phactory/merge` keeps its previous result after a review until the next
+# push, PR edit, declared check or manual run.
+#
+# Output: one check run named `phactory/merge` on the PR's exact head commit.
+#   advisory (default)  -> conclusion `neutral`; the table shows every obligation.
+#   enforce             -> `success` (ready), `action_required` (pending) or
+#                          `failure` (blocked or could not evaluate). Require
+#                          `phactory/merge` in a ruleset on the default branch.
+# Permissions: read-only evaluation; the publish job can write check runs and
+# nothing else. No job can merge, push, comment, approve or deploy.
+
+name: Phactory
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  # Review notice from the companion workflow. To recalculate when a declared
+  # GitHub Actions check finishes, list that workflow's name in
+  # .phactory/github.json "refresh_workflows" and rerun `phactory activate`.
+  workflow_run:
+    workflows: ["Phactory review notice"]
+    types: [completed]
+  # Re-run of a declared check from a non-Actions app (app_id + check_name in
+  # .phactory/github.json). Undeclared check runs exit immediately.
+  check_run:
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Pull request number to re-evaluate (run from the default branch)
+        required: true
+        type: number
+
+permissions: {}
+
+concurrency:
+  # One queue per head commit, so results for a head are published in evaluation
+  # order. Queue, never cancel: every run re-reads live state.
+  group: phactory-${{ github.event.pull_request.head.sha || github.event.check_run.head_sha || github.event.workflow_run.head_sha || format('pr-{0}', inputs.pull_request) }}
+  cancel-in-progress: false
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    outputs:
+      check_runs: ${{ steps.gate.outputs.check_runs }}
+    steps:
+      - name: Check out the default branch (never the candidate)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+      - name: Install the runtime dependency
+        run: |
+          python3 -m venv "$RUNNER_TEMP/phactory"
+          "$RUNNER_TEMP/phactory/bin/pip" install --quiet --disable-pip-version-check --only-binary :all: 'pydantic==2.13.5'
+      - name: Evaluate
+        id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: .phactory/runtime
+        run: '"$RUNNER_TEMP/phactory/bin/python" -P -s -m phactory.github gate'
+
+  publish:
+    needs: evaluate
+    if: >-
+      ${{ always()
+      && contains(fromJSON('["pull_request_target","workflow_run","check_run","workflow_dispatch"]'), github.event_name)
+      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      && needs.evaluate.outputs.check_runs != '' && needs.evaluate.outputs.check_runs != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: write
+    steps:
+      - name: Publish phactory/merge on the evaluated head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAYLOADS: ${{ needs.evaluate.outputs.check_runs }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          jq -c '.[]' <<<"$PAYLOADS" > "$RUNNER_TEMP/check-runs.jsonl"
+          while IFS= read -r payload; do
+            gh api --method POST "repos/$REPOSITORY/check-runs" --input - <<<"$payload" > /dev/null
+          done < "$RUNNER_TEMP/check-runs.jsonl"

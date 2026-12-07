@@ -1,0 +1,103 @@
+yes
+core
+operator-placeholder-core
+src/**, tests/**
+Requirement, Specifier, SpecifierSet, Version, Marker and Tag are public value objects; CI runs downstream suites for pip, build, setuptools, pyproject_metadata and packaging_legacy. docs/requirements.rst promises that sets of Requirements compare equal. Objects that compare equal must hash equal, so any canonicalization used by __eq__ must also be used by __hash__. Name the test that pins the behavior.
+Operator draft for a dry run, not a maintainer statement: docs/requirements.rst:51-58 and docs/development/reviewing-patches.rst at b34d12acb28c9ad3a6b0b3cc82f03a4b0b98c8c0; Python data model, object.__hash__.
+yes
+
+operator-placeholder-factory
+
+
+
+yes
+docs
+operator-placeholder-docs
+docs/**, README.rst, CHANGELOG.rst, CONTRIBUTING.rst
+Owns the published API reference, the changelog and contributor guidance. Documentation changes must not alter runtime behavior.
+Operator draft for a dry run, not a maintainer statement: docs/development/submitting-patches.rst:9-10 at b34d12acb28c9ad3a6b0b3cc82f03a4b0b98c8c0.
+yes
+tooling
+operator-placeholder-tooling
+.github/**, noxfile.py, pyproject.toml, tasks/**, benchmarks/**, asv.conf.json, .pre-commit-config.yaml, .readthedocs.yml, .gitignore, LICENSE*, SECURITY.md
+Owns CI workflows, nox sessions, build metadata and release automation.
+Operator draft for a dry run, not a maintainer statement: .github/workflows/*.yml and docs/development/release-process.rst at b34d12acb28c9ad3a6b0b3cc82f03a4b0b98c8c0.
+no
+yes
+
+
+
+docs
+
+
+
+
+yes
+
+
+
+tooling
+
+
+
+
+no
+yes
+
+
+
+core
+
+
+
+
+yes
+
+
+
+core
+
+
+
+
+yes
+
+
+
+core
+
+
+
+
+yes
+eq-hash-consistency
+Equal value objects hash equally
+src/packaging/requirements.py, src/packaging/specifiers.py, src/packaging/version.py, src/packaging/markers.py, src/packaging/tags.py, src/packaging/_ranges.py
+core
+review
+merge
+For every changed __eq__, __hash__ or canonicalization step, do objects that compare equal still produce equal hashes, and which test asserts it?
+Operator draft for a dry run: modules defining __eq__ or __hash__ at b34d12acb28c9ad3a6b0b3cc82f03a4b0b98c8c0 (git grep); docs/requirements.rst:54-58; Python data model, object.__hash__.
+yes
+changelog-entry
+Changelog records user-visible change
+src/packaging/**
+docs
+check
+merge
+Does CHANGELOG.rst at the candidate head record this fix or feature?
+docs/development/submitting-patches.rst:9-10 at b34d12acb28c9ad3a6b0b3cc82f03a4b0b98c8c0.
+yes
+consumer-install
+Released package behaves as fixed for a consumer
+src/packaging/**
+core
+destination
+delivery
+After release, does a clean consumer install of the published packaging wheel from PyPI exhibit the changed behavior?
+Answer to discovery question Q6 (operator draft); docs/development/release-process.rst publishes to PyPI.
+no
+files
+changelog-entry
+CHANGELOG.rst
+yes

@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "phactory"
+version = "0.4.0"
+description = "Repository-owned engineering agents and evidence-based change review"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["pydantic>=2.7,<3"]
+
+[project.scripts]
+phactory = "phactory.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["phactory*"]
+
+[tool.setuptools.package-data]
+phactory = ["assets/*.yml"]

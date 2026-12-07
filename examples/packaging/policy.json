@@ -1,0 +1,182 @@
+{
+  "version": 1,
+  "surfaces": [
+    {
+      "id": "core",
+      "owner": "operator-placeholder-core",
+      "paths": [
+        "src/**",
+        "tests/**"
+      ],
+      "expertise": "Requirement, Specifier, SpecifierSet, Version, Marker and Tag are public value objects; CI runs downstream suites for pip, build, setuptools, pyproject_metadata and packaging_legacy. docs/requirements.rst promises that sets of Requirements compare equal. Objects that compare equal must hash equal, so any canonicalization used by __eq__ must also be used by __hash__. Name the test that pins the behavior.",
+      "source": "Operator draft for a dry run, not a maintainer statement: docs/requirements.rst:51-58 and docs/development/reviewing-patches.rst at b34d12acb28c9ad3a6b0b3cc82f03a4b0b98c8c0; Python data model, object.__hash__."
+    },
+    {
+      "id": "phactory",
+      "owner": "operator-placeholder-factory",
+      "paths": [
+        ".phactory/**",
+        ".github/workflows/phactory.yml",
+        ".github/workflows/phactory-review-notice.yml",
+        ".bb/skills/phactory-*/**"
+      ],
+      "expertise": "Inferred from repository evidence; replace with what a reviewer of this area must know. Owns 0 tracked file(s).",
+      "source": "Phactory installation paths written by `phactory activate`."
+    },
+    {
+      "id": "docs",
+      "owner": "operator-placeholder-docs",
+      "paths": [
+        "docs/**",
+        "README.rst",
+        "CHANGELOG.rst",
+        "CONTRIBUTING.rst"
+      ],
+      "expertise": "Owns the published API reference, the changelog and contributor guidance. Documentation changes must not alter runtime behavior.",
+      "source": "Operator draft for a dry run, not a maintainer statement: docs/development/submitting-patches.rst:9-10 at b34d12acb28c9ad3a6b0b3cc82f03a4b0b98c8c0."
+    },
+    {
+      "id": "tooling",
+      "owner": "operator-placeholder-tooling",
+      "paths": [
+        ".github/**",
+        "noxfile.py",
+        "pyproject.toml",
+        "tasks/**",
+        "benchmarks/**",
+        "asv.conf.json",
+        ".pre-commit-config.yaml",
+        ".readthedocs.yml",
+        ".gitignore",
+        "LICENSE*",
+        "SECURITY.md"
+      ],
+      "expertise": "Owns CI workflows, nox sessions, build metadata and release automation.",
+      "source": "Operator draft for a dry run, not a maintainer statement: .github/workflows/*.yml and docs/development/release-process.rst at b34d12acb28c9ad3a6b0b3cc82f03a4b0b98c8c0."
+    }
+  ],
+  "rules": [
+    {
+      "id": "ci-docs-docs",
+      "title": "CI: Documentation / nox -s docs",
+      "paths": [
+        "**"
+      ],
+      "surfaces": [
+        "docs"
+      ],
+      "kind": "check",
+      "stage": "merge",
+      "question": "Does the `nox -s docs` job (.github/workflows/docs.yml) pass on the candidate head?",
+      "source": ".github/workflows/docs.yml:34 runs `pipx run nox -s docs` on pull requests."
+    },
+    {
+      "id": "ci-lint-lint",
+      "title": "CI: Linting / nox -s lint",
+      "paths": [
+        ".github/workflows/lint.yml",
+        ".pre-commit-config.yaml",
+        "**/*.py"
+      ],
+      "surfaces": [
+        "tooling"
+      ],
+      "kind": "check",
+      "stage": "merge",
+      "question": "Does the `nox -s lint` job (.github/workflows/lint.yml) pass on the candidate head?",
+      "source": ".github/workflows/lint.yml:44 runs `pipx run nox -s lint -- --show-diff-on-failure` on pull requests."
+    },
+    {
+      "id": "ci-test-property-tests",
+      "title": "CI: Test / Property tests",
+      "paths": [
+        "**"
+      ],
+      "surfaces": [
+        "core"
+      ],
+      "kind": "check",
+      "stage": "merge",
+      "question": "Does the `Property tests` job (.github/workflows/test.yml) pass on the candidate head?",
+      "source": ".github/workflows/test.yml:99 runs `pipx run nox -s property_tests` on pull requests."
+    },
+    {
+      "id": "ci-test-pickle",
+      "title": "CI: Test / Pickle test",
+      "paths": [
+        "**"
+      ],
+      "surfaces": [
+        "core"
+      ],
+      "kind": "check",
+      "stage": "merge",
+      "question": "Does the `Pickle test` job (.github/workflows/test.yml) pass on the candidate head?",
+      "source": ".github/workflows/test.yml:146 runs `pipx run nox -s test_pickle` on pull requests."
+    },
+    {
+      "id": "ci-test-pass",
+      "title": "CI: Test / All pass",
+      "paths": [
+        "**"
+      ],
+      "surfaces": [
+        "core"
+      ],
+      "kind": "check",
+      "stage": "merge",
+      "question": "Does the `All pass` job (.github/workflows/test.yml, aggregating test, musl) pass on the candidate head?",
+      "source": ".github/workflows/test.yml:148-162 runs on pull requests and aggregates test, musl: `if: always()`, and line 162 evaluates the needed jobs' results."
+    },
+    {
+      "id": "eq-hash-consistency",
+      "title": "Equal value objects hash equally",
+      "paths": [
+        "src/packaging/requirements.py",
+        "src/packaging/specifiers.py",
+        "src/packaging/version.py",
+        "src/packaging/markers.py",
+        "src/packaging/tags.py",
+        "src/packaging/_ranges.py"
+      ],
+      "surfaces": [
+        "core"
+      ],
+      "kind": "review",
+      "stage": "merge",
+      "question": "For every changed __eq__, __hash__ or canonicalization step, do objects that compare equal still produce equal hashes, and which test asserts it?",
+      "source": "Operator draft for a dry run: modules defining __eq__ or __hash__ at b34d12acb28c9ad3a6b0b3cc82f03a4b0b98c8c0 (git grep); docs/requirements.rst:54-58; Python data model, object.__hash__."
+    },
+    {
+      "id": "changelog-entry",
+      "title": "Changelog records user-visible change",
+      "paths": [
+        "src/packaging/**"
+      ],
+      "surfaces": [
+        "docs"
+      ],
+      "kind": "check",
+      "stage": "merge",
+      "question": "Does CHANGELOG.rst at the candidate head record this fix or feature?",
+      "source": "docs/development/submitting-patches.rst:9-10 at b34d12acb28c9ad3a6b0b3cc82f03a4b0b98c8c0.",
+      "evidence_paths": [
+        "CHANGELOG.rst"
+      ]
+    },
+    {
+      "id": "consumer-install",
+      "title": "Released package behaves as fixed for a consumer",
+      "paths": [
+        "src/packaging/**"
+      ],
+      "surfaces": [
+        "core"
+      ],
+      "kind": "destination",
+      "stage": "delivery",
+      "question": "After release, does a clean consumer install of the published packaging wheel from PyPI exhibit the changed behavior?",
+      "source": "Answer to discovery question Q6 (operator draft); docs/development/release-process.rst publishes to PyPI."
+    }
+  ]
+}

@@ -1,0 +1,405 @@
+{
+  "repository": "pypa/packaging",
+  "basis": "HEAD b34d12acb28c9ad3a6b0b3cc82f03a4b0b98c8c0",
+  "policy": {
+    "version": 1,
+    "surfaces": [
+      {
+        "id": "packaging",
+        "owner": "<unassigned>",
+        "paths": [
+          "**"
+        ],
+        "expertise": "Inferred from repository evidence; replace with what a reviewer of this area must know. Owns 132 tracked file(s) under .github, .gitignore, .pre-commit-config.yaml, .readthedocs.yml, CHANGELOG.rst, CONTRIBUTING.rst, LICENSE, LICENSE.APACHE. Tests: 47 file(s), e.g. tests/__init__.py, tests/conftest.py, tests/hello-world.c.",
+        "source": "pyproject.toml: Python project 'packaging'; requires-python >=3.9"
+      },
+      {
+        "id": "phactory",
+        "owner": "<unassigned>",
+        "paths": [
+          ".phactory/**",
+          ".github/workflows/phactory.yml",
+          ".github/workflows/phactory-review-notice.yml",
+          ".bb/skills/phactory-*/**"
+        ],
+        "expertise": "Inferred from repository evidence; replace with what a reviewer of this area must know. Owns 0 tracked file(s).",
+        "source": "Phactory installation paths written by `phactory activate`."
+      }
+    ],
+    "rules": [
+      {
+        "id": "ci-docs-docs",
+        "title": "CI: Documentation / nox -s docs",
+        "paths": [
+          "**"
+        ],
+        "surfaces": [
+          "packaging"
+        ],
+        "kind": "check",
+        "stage": "merge",
+        "question": "Does the `nox -s docs` job (.github/workflows/docs.yml) pass on the candidate head?",
+        "source": ".github/workflows/docs.yml:34 runs `pipx run nox -s docs` on pull requests."
+      },
+      {
+        "id": "ci-lint-lint",
+        "title": "CI: Linting / nox -s lint",
+        "paths": [
+          ".github/workflows/lint.yml",
+          ".pre-commit-config.yaml",
+          "**/*.py"
+        ],
+        "surfaces": [
+          "packaging"
+        ],
+        "kind": "check",
+        "stage": "merge",
+        "question": "Does the `nox -s lint` job (.github/workflows/lint.yml) pass on the candidate head?",
+        "source": ".github/workflows/lint.yml:44 runs `pipx run nox -s lint -- --show-diff-on-failure` on pull requests."
+      },
+      {
+        "id": "ci-test-musl",
+        "title": "CI: Test / Alpine / musl",
+        "paths": [
+          "**"
+        ],
+        "surfaces": [
+          "packaging"
+        ],
+        "kind": "check",
+        "stage": "merge",
+        "question": "Does the `Alpine / musl` job (.github/workflows/test.yml) pass on the candidate head?",
+        "source": ".github/workflows/test.yml:76 runs `uv run --python python3 python -m pytest` on pull requests."
+      },
+      {
+        "id": "ci-test-property-tests",
+        "title": "CI: Test / Property tests",
+        "paths": [
+          "**"
+        ],
+        "surfaces": [
+          "packaging"
+        ],
+        "kind": "check",
+        "stage": "merge",
+        "question": "Does the `Property tests` job (.github/workflows/test.yml) pass on the candidate head?",
+        "source": ".github/workflows/test.yml:99 runs `pipx run nox -s property_tests` on pull requests."
+      },
+      {
+        "id": "ci-test-pickle",
+        "title": "CI: Test / Pickle test",
+        "paths": [
+          "**"
+        ],
+        "surfaces": [
+          "packaging"
+        ],
+        "kind": "check",
+        "stage": "merge",
+        "question": "Does the `Pickle test` job (.github/workflows/test.yml) pass on the candidate head?",
+        "source": ".github/workflows/test.yml:146 runs `pipx run nox -s test_pickle` on pull requests."
+      },
+      {
+        "id": "ci-test-pass",
+        "title": "CI: Test / All pass",
+        "paths": [
+          "**"
+        ],
+        "surfaces": [
+          "packaging"
+        ],
+        "kind": "check",
+        "stage": "merge",
+        "question": "Does the `All pass` job (.github/workflows/test.yml, aggregating test, musl) pass on the candidate head?",
+        "source": ".github/workflows/test.yml:148-162 runs on pull requests and aggregates test, musl: `if: always()`, and line 162 evaluates the needed jobs' results."
+      }
+    ]
+  },
+  "policy_valid": true,
+  "policy_error": null,
+  "activation_blockers": [
+    "surface 'packaging' has no accountable owner",
+    "surface 'phactory' has no accountable owner"
+  ],
+  "evidence": [
+    {
+      "id": "E1",
+      "kind": "layout",
+      "source": "HEAD b34d12acb28c9ad3a6b0b3cc82f03a4b0b98c8c0",
+      "detail": "132 tracked regular file(s); top-level entries: .github, .gitignore, .pre-commit-config.yaml, .readthedocs.yml, CHANGELOG.rst, CONTRIBUTING.rst, LICENSE, LICENSE.APACHE, LICENSE.BSD, README.rst, SECURITY.md, asv.conf.json, benchmarks, docs, noxfile.py, pyproject.toml, src, tasks, tests"
+    },
+    {
+      "id": "E2",
+      "kind": "manifest",
+      "source": "pyproject.toml",
+      "detail": "Python project 'packaging'; requires-python >=3.9"
+    },
+    {
+      "id": "E3",
+      "kind": "tests",
+      "source": "**",
+      "detail": "47 test file(s), e.g. tests/__init__.py"
+    },
+    {
+      "id": "E4",
+      "kind": "history",
+      "source": "git log HEAD -- **",
+      "detail": "most frequent recent authors (not owners): Henry Schreiner (142), Damian Shaw (40), dependabot[bot] (21)"
+    },
+    {
+      "id": "E5",
+      "kind": "ci",
+      "source": ".github/workflows/docs.yml:34",
+      "detail": "job docs runs `pipx run nox -s docs`"
+    },
+    {
+      "id": "E6",
+      "kind": "ci",
+      "source": ".github/workflows/lint.yml:44",
+      "detail": "job lint runs `pipx run nox -s lint -- --show-diff-on-failure`"
+    },
+    {
+      "id": "E7",
+      "kind": "ci",
+      "source": ".github/workflows/publish.yml",
+      "detail": "Workflow 'Publish' runs on release, tag or deployment triggers."
+    },
+    {
+      "id": "E8",
+      "kind": "ci",
+      "source": ".github/workflows/publish.yml:60",
+      "detail": "job build runs `pipx install nox[pbs]`"
+    },
+    {
+      "id": "E9",
+      "kind": "ci",
+      "source": ".github/workflows/test.yml:53",
+      "detail": "job test runs `pipx run nox -s tests`"
+    },
+    {
+      "id": "E10",
+      "kind": "ci",
+      "source": ".github/workflows/test.yml:76",
+      "detail": "job musl runs `uv run --python python3 python -m pytest`"
+    },
+    {
+      "id": "E11",
+      "kind": "ci",
+      "source": ".github/workflows/test.yml:99",
+      "detail": "job property-tests runs `pipx run nox -s property_tests`"
+    },
+    {
+      "id": "E12",
+      "kind": "ci",
+      "source": ".github/workflows/test.yml:126",
+      "detail": "job downstream runs `pipx run nox -s \"downstream(project='$MATRIX_PROJECT')\"`"
+    },
+    {
+      "id": "E13",
+      "kind": "ci",
+      "source": ".github/workflows/test.yml:146",
+      "detail": "job pickle runs `pipx run nox -s test_pickle`"
+    },
+    {
+      "id": "E14",
+      "kind": "ci",
+      "source": ".github/workflows/test.yml:148",
+      "detail": "job pass (`All pass`) needs test, musl"
+    }
+  ],
+  "questions": [
+    {
+      "id": "Q1",
+      "topic": "owner",
+      "subject": "surface:packaging",
+      "question": "The repository shows no ownership boundary. Who is accountable for it (GitHub login)? Split it into product areas if different people judge different parts.",
+      "evidence": [],
+      "proposed": null
+    },
+    {
+      "id": "Q2",
+      "topic": "authority",
+      "subject": "surface:phactory",
+      "question": "Who approves changes to the Factory policy and its generated files? Giving these paths their own owner keeps a policy-only change from pulling product owners into review.",
+      "evidence": [],
+      "proposed": null
+    },
+    {
+      "id": "Q3",
+      "topic": "expertise",
+      "subject": "surface:packaging",
+      "question": "What must a reviewer of packaging know that the repository does not show: invariants, compatibility promises, protected user journeys or past incidents?",
+      "evidence": [
+        "E3",
+        "E4"
+      ],
+      "proposed": null
+    },
+    {
+      "id": "Q4",
+      "topic": "rule",
+      "subject": "rule:ci-docs-docs",
+      "question": "Rule ci-docs-docs mirrors CI the repository already runs on pull requests. Keep it, and bind its check run in .phactory/github.json, or remove it? Until bound, the gate shows it pending.",
+      "evidence": [
+        "E5"
+      ],
+      "proposed": {
+        "github_binding": {
+          "rule_id": "ci-docs-docs",
+          "app_id": 15368,
+          "check_name": "nox -s docs"
+        }
+      }
+    },
+    {
+      "id": "Q5",
+      "topic": "rule",
+      "subject": "rule:ci-lint-lint",
+      "question": "Rule ci-lint-lint mirrors CI the repository already runs on pull requests. Keep it, and bind its check run in .phactory/github.json, or remove it? Until bound, the gate shows it pending.",
+      "evidence": [
+        "E6"
+      ],
+      "proposed": {
+        "github_binding": {
+          "rule_id": "ci-lint-lint",
+          "app_id": 15368,
+          "check_name": "nox -s lint"
+        }
+      }
+    },
+    {
+      "id": "Q6",
+      "topic": "destination",
+      "subject": "delivery",
+      "question": ".github/workflows/publish.yml looks like a delivery path. What observation proves a change reached its destination (for example a clean install of the published package, or a user completing a workflow in staging), and who may operate that destination? No delivery rule is proposed without your answer.",
+      "evidence": [
+        "E7"
+      ],
+      "proposed": null
+    },
+    {
+      "id": "Q7",
+      "topic": "rule",
+      "subject": "check:.github/workflows/test.yml:test",
+      "question": ".github/workflows/test.yml job test runs on pull requests, but its name `${{ matrix.os }} / ${{ matrix.python_version }}` is an expression GitHub resolves per run (one check run per matrix combination). A rule bound to that text would wait for a check run that never appears, so none is proposed. Its result is aggregated by `All pass`, which is proposed as its own check. To require it, add one rule per resolved check name exactly as a pull request shows it, or leave it out.",
+      "evidence": [
+        "E9"
+      ],
+      "proposed": {
+        "unresolved_check": {
+          "workflow": ".github/workflows/test.yml",
+          "job": "test",
+          "check_name": "${{ matrix.os }} / ${{ matrix.python_version }}",
+          "requires": "resolved check names",
+          "aggregated_by": [
+            "All pass"
+          ]
+        }
+      }
+    },
+    {
+      "id": "Q8",
+      "topic": "rule",
+      "subject": "rule:ci-test-musl",
+      "question": "Rule ci-test-musl mirrors CI the repository already runs on pull requests. `All pass` also aggregates it. Keep it, and bind its check run in .phactory/github.json, or remove it? Until bound, the gate shows it pending.",
+      "evidence": [
+        "E10"
+      ],
+      "proposed": {
+        "github_binding": {
+          "rule_id": "ci-test-musl",
+          "app_id": 15368,
+          "check_name": "Alpine / musl"
+        }
+      }
+    },
+    {
+      "id": "Q9",
+      "topic": "rule",
+      "subject": "rule:ci-test-property-tests",
+      "question": "Rule ci-test-property-tests mirrors CI the repository already runs on pull requests. Keep it, and bind its check run in .phactory/github.json, or remove it? Until bound, the gate shows it pending.",
+      "evidence": [
+        "E11"
+      ],
+      "proposed": {
+        "github_binding": {
+          "rule_id": "ci-test-property-tests",
+          "app_id": 15368,
+          "check_name": "Property tests"
+        }
+      }
+    },
+    {
+      "id": "Q10",
+      "topic": "rule",
+      "subject": "check:.github/workflows/test.yml:downstream",
+      "question": ".github/workflows/test.yml job downstream runs on pull requests, but its name `Downstream ${{ matrix.project }}` is an expression GitHub resolves per run (one check run per matrix combination). A rule bound to that text would wait for a check run that never appears, so none is proposed. To require it, add one rule per resolved check name exactly as a pull request shows it, or leave it out.",
+      "evidence": [
+        "E12"
+      ],
+      "proposed": {
+        "unresolved_check": {
+          "workflow": ".github/workflows/test.yml",
+          "job": "downstream",
+          "check_name": "Downstream ${{ matrix.project }}",
+          "requires": "resolved check names",
+          "aggregated_by": []
+        }
+      }
+    },
+    {
+      "id": "Q11",
+      "topic": "rule",
+      "subject": "rule:ci-test-pickle",
+      "question": "Rule ci-test-pickle mirrors CI the repository already runs on pull requests. Keep it, and bind its check run in .phactory/github.json, or remove it? Until bound, the gate shows it pending.",
+      "evidence": [
+        "E13"
+      ],
+      "proposed": {
+        "github_binding": {
+          "rule_id": "ci-test-pickle",
+          "app_id": 15368,
+          "check_name": "Pickle test"
+        }
+      }
+    },
+    {
+      "id": "Q12",
+      "topic": "rule",
+      "subject": "rule:ci-test-pass",
+      "question": "Rule ci-test-pass mirrors CI the repository already runs on pull requests. Keep it, and bind its check run in .phactory/github.json, or remove it? Until bound, the gate shows it pending.",
+      "evidence": [
+        "E14"
+      ],
+      "proposed": {
+        "github_binding": {
+          "rule_id": "ci-test-pass",
+          "app_id": 15368,
+          "check_name": "All pass"
+        }
+      }
+    }
+  ],
+  "conflicts": [],
+  "unknowns": [
+    {
+      "subject": "ownership",
+      "detail": "No CODEOWNERS file is tracked.",
+      "evidence": []
+    },
+    {
+      "subject": ".github/workflows/publish.yml job build",
+      "detail": "Runs tests but not on pull requests, so it cannot serve as merge evidence.",
+      "evidence": [
+        "E8"
+      ]
+    }
+  ],
+  "inferred_policy": null,
+  "reads": {
+    "source": "tracked Git objects at HEAD b34d12acb28c9ad3a6b0b3cc82f03a4b0b98c8c0",
+    "working_tree": "not read",
+    "network": "none",
+    "writes": "none"
+  }
+}

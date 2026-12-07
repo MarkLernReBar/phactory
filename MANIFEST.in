@@ -1,0 +1,3 @@
+recursive-include examples *.json *.md *.txt *.sh
+recursive-include tests *.py
+include LICENSE PRD.md BUILD-PLAN.md

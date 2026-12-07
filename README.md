@@ -1,0 +1,232 @@
+# Phactory
+
+**Git-native governance and ownership policy compiler for AI coding agents.**
+`CODEOWNERS` tells GitHub who to ping on a pull request, not what cross-module contract they must verify or whether the delivered artifact worked. Phactory infers repository areas, calibrates maintainer ownership and compatibility rules, simulates impact across Git history into HTML, exports SHA-256 scoped review packets, separates merge obligations from post-merge delivery proofs, and verifies `Phactory-Review: <rule> <fingerprint>` approvals in GitHub Checks using Python 3.11+, Pydantic v2, Git, and SQLite.
+
+[![CI](https://github.com/MarkLernReBar/phactory/actions/workflows/ci.yml/badge.svg)](https://github.com/MarkLernReBar/phactory/actions/workflows/ci.yml)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB)](pyproject.toml)
+[![Tests](https://img.shields.io/badge/tests-229%20passed-2ea44f)](tests)
+[![Runtime](https://img.shields.io/badge/runtime-Pydantic%20v2%20%2B%20Git%20%2B%20SQLite-0f766e)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+## Why standard approaches break
+
+| Governance gap | CODEOWNERS and static PR templates | What Phactory enforces mechanically |
+| --- | --- | --- |
+| Cross-surface drift | `CODEOWNERS` routes by single file path and misses multi-directory invariants spanning frontend, API, or sibling crates. | Policy rules declare multi-path triggers, multiple required owners, and exact `evidence_paths` (such as tests or `CHANGELOG.rst`). Rust discovery inspects local `[dependencies]` across crates. |
+| Unscoped rubber-stamp approvals | A bare GitHub approval satisfies branch protection without naming which question or files the reviewer checked. | Every review obligation hashes its rule, question, owner expertise, matched files, and evidence blobs into a SHA-256 fingerprint. GitHub approvals must carry `Phactory-Review: <rule-id> <fingerprint>`. |
+| Merge-vs-delivery conflation | Green CI checks mark a pull request done even when package installation or staging verification has not run. | `phactory.core.decide()` computes `merge_status` and `delivery_status` separately. A `destination` rule can stay pending or require a named `verifier` role after merge passes. |
+| Blind policy rollouts | Maintainers turn on new review rules without knowing which commits they block, who gets paged, or which paths lack owners. | `phactory simulate` replays a proposed policy across first-parent Git history into a local HTML report showing trigger volume, reviewer load, silent rules, and unowned paths. |
+| Stale review reuse after material edits | Pushing new commits either drops every approval indiscriminately or keeps stale sign-offs after material changes. | Phactory carries prior observations forward across unrelated commits and reopens only the obligations whose matched files, `evidence_paths`, question, or reviewer changed. |
+
+## Verify in 60 seconds
+
+Install Phactory in a virtual environment (requires Git 2.41+ for `--attr-source` packet export and Python 3.11+ on macOS or Linux):
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -e .
+```
+
+Validate the bundled library policy, run read-only discovery and change explanation against a disposable Git repository, and execute the full offline test suite:
+
+```sh
+phactory validate examples/library/policy.json
+
+# Run discovery and explain on a throwaway repository
+TMP_REPO="$(mktemp -d)"
+git -C "$TMP_REPO" init -q -b main
+git -C "$TMP_REPO" config user.name Demo
+git -C "$TMP_REPO" config user.email demo@example.test
+mkdir -p "$TMP_REPO/src" "$TMP_REPO/tests"
+printf 'SCHEMA_VERSION = 1\n' > "$TMP_REPO/src/record.py"
+printf 'def test_v1(): assert True\n' > "$TMP_REPO/tests/test_format.py"
+printf '# recordlib\n' > "$TMP_REPO/README.md"
+git -C "$TMP_REPO" add -A && git -C "$TMP_REPO" commit -qm "initial record format"
+(cd "$TMP_REPO" && phactory discover)
+
+printf 'SCHEMA_VERSION = 2\n' > "$TMP_REPO/src/record.py"
+git -C "$TMP_REPO" add -A && git -C "$TMP_REPO" commit -qm "bump schema version"
+phactory explain --repo "$TMP_REPO" --base HEAD~1 --head HEAD \
+  --policy examples/library/policy.json --repository-id example/recordlib
+
+# Run the complete unit test suite
+python -m unittest discover -s tests
+```
+
+Captured output from running those commands:
+
+```text
+$ phactory validate examples/library/policy.json
+{
+  "valid": true,
+  "surfaces": 2,
+  "rules": 2
+}
+
+$ phactory explain --base HEAD~1 --head HEAD --policy examples/library/policy.json --repository-id example/recordlib
+example/recordlib  e05c233b8923fa61b92ff2849b042a6d21ca9001
+Policy: examples/library/policy.json
+Scope: committed
+Direct owners: format
+Merge: pending    Delivery: pending
+  [pending] compatibility (review, merge): Which previously written records are affected, and what evidence supports the compatibility conclusion?
+    Triggered because src/record.py matches src/**. Judged using tests/test_format.py (100644 2fe9f9b170ff). Needs a review result from format-maintainer. No current result from format-maintainer.
+  [pending] install (destination, delivery): Can a clean consumer install the built package and read a previously written record?
+    Triggered because src/record.py matches src/**. Needs a destination result from a trusted source. No current result.
+
+$ python -m unittest discover -s tests
+.....................................................................................................................................................................................................................................
+----------------------------------------------------------------------
+Ran 229 tests in 97.025s
+
+OK
+```
+
+## Lifecycle architecture
+
+```mermaid
+flowchart LR
+  D["phactory discover (read-only Git HEAD)"] --> C["phactory calibrate (maintainer interview)"]
+  C --> V["phactory validate (Pydantic v2 strict schema)"]
+  V --> S["phactory simulate (first-parent HTML report)"]
+  S --> A["phactory activate (--apply to .phactory + CI)"]
+  A --> W["phactory work / brief / --packet (SHA-256 digest)"]
+  W --> M["Merge gate (Phactory-Review markers + CI check bindings)"]
+  M --> DEL["Delivery proof (destination rule + optional verifier role)"]
+```
+
+Pydantic v2 validates policies, changes, observations, and decisions at every boundary (`extra="forbid"`, `strict=True`). Git supplies file identities and revision history. Local task history is persisted per Git worktree in SQLite.
+
+## Set up a target repository
+
+Run read-only discovery and interactive calibration inside a target Git checkout:
+
+```sh
+phactory discover --json > /tmp/phactory-discovery.json
+phactory calibrate --from /tmp/phactory-discovery.json --out /tmp/proposed-policy.json
+```
+
+The interview lets maintainers edit or drop proposed `surfaces`, add missing responsibilities, and define cross-surface rules. Give each surface an accountable owner, concrete expertise, and path globs. Give each rule a reason, a review question, and provenance. The [library example](examples/library/policy.json) pairs a format review at merge time with a clean consumer install check at delivery time.
+
+In Rust workspaces, `discover` inspects direct local path entries inside each crate's `[dependencies]` table and records the declaring manifest, provider manifest, and whether the dependency is optional. At the calibration save prompt, enter `dependency` to bind provider path changes to the consumer owner and include the declaring manifest as supporting evidence.
+
+Validate and preview activation before writing files:
+
+```sh
+phactory validate /tmp/proposed-policy.json
+phactory activate --policy /tmp/proposed-policy.json
+phactory activate --policy /tmp/proposed-policy.json --apply
+git status --short
+```
+
+Review and land the generated `.phactory/policy.json` and workflow files through the team's normal pull request flow. Ordinary change evaluation reads policy only from the trusted base revision so a pull request cannot weaken the rules judging itself.
+
+## Simulate a policy on Git history
+
+Before installing anything in a repository, simulate the proposed rules against recent first-parent commits:
+
+```sh
+phactory simulate --ref HEAD --limit 30 --policy /tmp/proposed-policy.json --html /tmp/policy-report.html
+```
+
+Open `/tmp/policy-report.html` locally to inspect which commits trigger review, how often each owner is called, which rules never fired, and which changed paths lack an owner. Each reviewer is counted once per commit even when multiple rules involve that owner.
+
+## Work on an outcome and export review packets
+
+Start a worktree-scoped task from a branch based on an approved policy:
+
+```sh
+phactory work start "Preserve compatibility with older records" --base main --path src/record.py
+phactory work next
+phactory brief --surface format
+# Implement and commit the candidate in the feature branch.
+phactory explain
+phactory brief compatibility
+```
+
+For an external or isolated agent reviewer, export a self-contained packet and share its SHA-256 digest:
+
+```sh
+phactory brief compatibility --packet /tmp/compatibility.md
+shasum -a 256 /tmp/compatibility.md
+```
+
+The packet bundles the review question, owner expertise, candidate commit ID, obligation fingerprint, scoped Git diff, and declared `evidence_paths`. Supporting files are read from the candidate revision, while the review question and authority come from the trusted base policy.
+
+Record local review or destination observations against the exact head and fingerprint printed by the brief:
+
+```sh
+phactory record compatibility --actor format-maintainer --status passed \
+  --reviewed-head "$REVIEWED_HEAD" --fingerprint "$FINGERPRINT" --evidence "$REVIEW_EVIDENCE"
+phactory work status
+phactory work scope --path tests/test_format.py
+phactory work close
+phactory work history
+```
+
+A destination rule can restrict attestation to one accountable role by setting `"verifier": "release-operator"` (configurable via `verifier` at calibration's save prompt). Changing that role reopens the destination rule's evidence. Use `phactory work abandon --reason TEXT` to preserve abandoned attempts in task history.
+
+## Replay and compare policies
+
+Evaluate routing deterministically across pinned revisions without opening a task:
+
+```sh
+phactory explain --base main --head feature/format-change --json
+phactory brief compatibility --base main --head feature/format-change
+phactory replay cases.json --repo /path/to/checkout --policy /path/to/calibrated-policy.json
+phactory compare cases.json --current .phactory/policy.json --proposed /tmp/proposed-policy.json
+```
+
+`replay` exits 0 when observed surfaces, rules, and unowned paths match expectations, 1 on a mismatch, and 2 on invalid inputs. `compare` lists added, removed, reopened, and preserved obligations per case so maintainers can review the blast radius of a policy edit before landing it.
+
+Rules can declare exact supporting files via `evidence_paths` (for example, `"evidence_paths": ["CHANGELOG.rst"]`). Editing an evidence file reopens only the obligations that judge it while keeping unrelated reviews valid.
+
+## GitHub Checks integration
+
+Activation installs an advisory workflow by default. Configure reviewer logins, CI check bindings, and refresh triggers in `.phactory/github.json` on the base branch:
+
+```json
+{
+  "version": 1,
+  "mode": "advisory",
+  "refresh_workflows": ["CI"],
+  "reviewers": {"format-maintainer": "your-reviewer"},
+  "checks": [
+    {"rule_id": "legacy-record-read", "app_id": 15368, "check_name": "legacy-record-compat"}
+  ]
+}
+```
+
+When approving a review obligation on GitHub, include the exact `Phactory-Review: <rule-id> <fingerprint>` line from the brief or check summary. An unbound approval leaves the obligation pending. One review can carry markers for several rules, and a change request blocks every triggered rule owned by that reviewer. Missing, skipped, or cancelled CI checks never satisfy a `check` obligation.
+
+Preview and disable generated files at any time without breaking ordinary repository contribution:
+
+```sh
+phactory disable
+phactory disable --apply
+```
+
+## Portability examples and project documents
+
+- [Public repository dry run (`pypa/packaging`)](examples/packaging/README.md)
+- [Library example policy](examples/library/policy.json)
+- [Independent maintainer pilot guide](examples/pilot/START-HERE.md) and [pilot record template](examples/pilot/PILOT-RECORD.md)
+- [Product requirements](PRD.md)
+- [Implementation build plan](BUILD-PLAN.md)
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+<!-- PORTFOLIO_STACK_START -->
+## Part of the Proof-Carrying Agents stack
+
+| Repository | Role in the stack |
+| --- | --- |
+| [MarkLernReBar](https://github.com/MarkLernReBar) | Portfolio overview and architecture notes across the Proof-Carrying Agents stack. |
+| [arch-check](https://github.com/MarkLernReBar/arch-check) | AST tier-boundary import checker, YAML claim-evidence linter, silent-exception ratchet, and HTML diagram parity check. |
+| [antigravity-plugin-hillclimb](https://github.com/MarkLernReBar/antigravity-plugin-hillclimb) | Outcome-driven hill-climbing runtime and visual review plugin for Antigravity. |
+| [agent-behavior-eval](https://github.com/MarkLernReBar/agent-behavior-eval) | Paired A/B workspace isolation runner with negative-control test verification and sequential search calibration. |
+<!-- PORTFOLIO_STACK_END -->
