@@ -223,10 +223,15 @@ MIT. See [LICENSE](LICENSE).
 <!-- PORTFOLIO_STACK_START -->
 ## Part of the Proof-Carrying Agents stack
 
-| Repository | Role in the stack |
+This repository belongs to **Layer 5. Agentic software governance and CI security** in Mark Lerner's open-source [Proof-Carrying Agents portfolio](https://github.com/MarkLernReBar). Every repository replaces prompt guesswork with a mechanical check you can verify offline.
+
+| Repository | Mechanical guarantee |
 | --- | --- |
-| [MarkLernReBar](https://github.com/MarkLernReBar) | Portfolio overview and architecture notes across the Proof-Carrying Agents stack. |
-| [arch-check](https://github.com/MarkLernReBar/arch-check) | AST tier-boundary import checker, YAML claim-evidence linter, silent-exception ratchet, and HTML diagram parity check. |
-| [antigravity-plugin-hillclimb](https://github.com/MarkLernReBar/antigravity-plugin-hillclimb) | Outcome-driven hill-climbing runtime and visual review plugin for Antigravity. |
-| [agent-behavior-eval](https://github.com/MarkLernReBar/agent-behavior-eval) | Paired A/B workspace isolation runner with negative-control test verification and sequential search calibration. |
+| **phactory** (this repo) | Git-native agent ownership policy compiler, HTML simulation, and SHA-256 review packets |
+| [arch-check](https://github.com/MarkLernReBar/arch-check) | Executable AST tier boundaries, claim-verified YAML docs, and silent-exception baselines |
+| [proof-closure-pin](https://github.com/MarkLernReBar/proof-closure-pin) | Stdlib AST import-closure test caching and adversarial PR eval-tamper pinning |
+| [pg-rls-shield](https://github.com/MarkLernReBar/pg-rls-shield) | Pre-cutover PostgreSQL RLS SQL tripwire, AST Celery census, and multi-DB routing gates |
+| [devflow-agent-factory](https://github.com/MarkLernReBar/devflow-agent-factory) | Multi-IDE agent pack projector (Cursor, Claude, Codex, OpenCode) and YAML model router |
+
+Explore all 6 layers and the complete architecture map on the [MarkLernReBar profile](https://github.com/MarkLernReBar).
 <!-- PORTFOLIO_STACK_END -->
